@@ -1,12 +1,11 @@
 <!-- 已确认主界面：左侧任务栏、居中机械翻页、单一计时视图；沿用Rust唯一业务状态。 -->
 <script lang="ts">
   import { onMount, tick, untrack, setContext } from 'svelte';
-  import { Clock3, History, Settings, Plus, Play, Pause, GripVertical, PanelTop, Volume2, VolumeX, Check, X, ChevronLeft, ChevronRight } from '@lucide/svelte';
+  import { Clock3, History, Settings, Plus, PanelTop, Volume2, VolumeX, Check, X, ChevronLeft, ChevronRight } from '@lucide/svelte';
   import Button from './components/Button.svelte';
-  import TaskMenu from './components/TaskMenu.svelte';
+  import TaskList from './components/TaskList.svelte';
   import FocusTimer from './components/FocusTimer.svelte';
   import BrandMark from './components/BrandMark.svelte';
-  import TaskTime from './components/TaskTime.svelte';
   import TodayDuration from './components/TodayDuration.svelte';
   import type { TaskEditorSession, HistoryViewSession } from './lib/editor-session';
   import { captureFocus, restoreFocus } from './lib/main-view-session';
@@ -16,7 +15,6 @@
   import { businessError } from './lib/native-business';
   import { createSurfaceClock, SURFACE_ELAPSED } from './lib/display-clock';
   import { openTimerWindow, setNativePinned } from './lib/native';
-  import { cycleLabel } from './lib/preview-model';
   import { calendarDay } from './lib/calendar-clock';
   import { formatHeaderDateTime, timeZoneLabel, resolveTimeZone } from './lib/time-zone';
   import type { Task, TaskDraft, ManualRecordDraft } from './lib/types';
@@ -36,8 +34,6 @@
   let filter = $state<'all' | 'pending' | 'completed'>(initial?.filter ?? 'all');
   let editingTask = $state<Task | null>(untrack(() => $preview.tasks.find((task) => task.id === initial?.editingTaskId) ?? null));
   let editorOpen = $state(initial?.editorOpen ?? false);
-  let draggedId = $state<string | null>(null);
-  let dropId = $state<string | null>(null);
   let toast = $state('');
   let toastError = $state(false);
   let toastTimeout: ReturnType<typeof setTimeout>;
@@ -202,12 +198,14 @@
     finally { localPending = false; }
   }
 
-  function dropTask(event: DragEvent, targetId: string) {
-    event.preventDefault();
-    const sourceId = draggedId || event.dataTransfer?.getData('text/plain');
-    if (sourceId && sourceId !== targetId) void runAction(() => preview.reorder(sourceId, targetId));
-    draggedId = null;
-    dropId = null;
+  // 查看卡片仅选择主区任务，已运行的任务和计时记录保持原样。
+  async function selectSidebarTask(task: Task) {
+    await runAction(async () => { await preview.select(task.id); screen = 'focus'; });
+  }
+
+  // 勾选与主完成按钮共用补时逻辑；取消只去掉标记，不扣回累计时间。
+  async function completeSidebarTask(task: Task) {
+    await runAction(() => task.completed ? preview.complete(task.id) : preview.finish(task.id));
   }
 
   // 开始成功后收起任务栏，并将焦点留在主暂停按钮；不改变业务计时。
@@ -235,10 +233,6 @@
     sidebarToggle?.focus({ preventScroll: true });
   }
 
-  function moveTaskUp(id: string) {
-    const index = $preview.tasks.findIndex((task) => task.id === id);
-    if (index > 0) void runAction(() => preview.reorder(id, $preview.tasks[index - 1].id));
-  }
 </script>
 
 <svelte:head><title>时迹</title></svelte:head>
@@ -274,23 +268,9 @@
               </div>
 
               {#if visibleTasks.length}
-                <ul class="sidebar-list">
-                  {#each visibleTasks as task (task.id)}
-                    <li class="sidebar-row" class:sidebar-current={focusTask?.id === task.id} class:sidebar-completed={task.completed} class:sidebar-dragging={draggedId === task.id} class:sidebar-drop={dropId === task.id && draggedId !== task.id}
-                      ondragover={(event) => { if (draggedId && !pending) { event.preventDefault(); dropId = task.id; } }} ondrop={(event) => dropTask(event, task.id)}>
-                      <label class="sidebar-check" title="完成标记不影响计时"><input type="checkbox" checked={task.completed} disabled={pending} onchange={(event) => { event.currentTarget.checked = task.completed; void runAction(() => preview.complete(task.id)); }} aria-label={`${task.completed ? '取消完成' : '标记完成'} ${task.title}`} /></label>
-                      <div class="sidebar-summary"><strong class="sidebar-task-title" title={task.title}>{task.title}</strong>{#if $preview.activeTaskId === task.id && $preview.isRunning}<span class="sidebar-running">计时中</span>{/if}<span class="sidebar-meta" title={task.note || undefined}>{task.availability === 'scheduled' ? '未到开始时间' : task.availability === 'expired' ? '已过有效期' : cycleLabel(task)}</span></div>
-                      <div class="sidebar-more"><TaskMenu title={task.title} {pending} visible={visible && sidebarOpen} onedit={() => editTask(task)} ondelete={() => removal = { type: 'task', id: task.id, title: task.title }} /></div>
-                      <button class="sidebar-drag icon-button" aria-label={`向上移动 ${task.title}，也可拖动排序`} title="拖动排序，或点击上移" draggable={!pending} disabled={pending}
-                        ondragstart={(event) => { draggedId = task.id; event.dataTransfer?.setData('text/plain', task.id); if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'; }}
-                        ondragend={() => { draggedId = null; dropId = null; }} onclick={() => moveTaskUp(task.id)}><GripVertical size={15} /></button>
-                      <div class="sidebar-time"><TaskTime {task} /></div>
-                      <button class="sidebar-play icon-button" onclick={() => toggleSidebarTask(task)} disabled={pending || task.availability !== 'active' && !($preview.activeTaskId === task.id && $preview.isRunning)} aria-label={`${$preview.activeTaskId === task.id && $preview.isRunning ? '暂停' : '开始'} ${task.title}`}>
-                        {#if $preview.activeTaskId === task.id && $preview.isRunning}<Pause size={16} />{:else}<Play size={16} />{/if}
-                      </button>
-                    </li>
-                  {/each}
-                </ul>
+                <TaskList tasks={visibleTasks} currentTaskId={focusTask?.id ?? null} activeTaskId={$preview.activeTaskId} isRunning={$preview.isRunning} {pending} visible={visible && sidebarOpen}
+                  onselect={selectSidebarTask} ontoggle={toggleSidebarTask} oncomplete={completeSidebarTask} onedit={editTask}
+                  ondelete={(task) => removal = { type: 'task', id: task.id, title: task.title }} onreorder={(source, target) => runAction(() => preview.reorder(source, target))} />
               {:else}
                 <div class="sidebar-empty"><p>{!$preview.tasks.length ? '暂无任务' : filter === 'completed' ? '暂无已完成任务' : '暂无未完成任务'}</p>{#if filter !== 'all'}<Button variant="ghost" onclick={() => filter = 'all'}>查看全部</Button>{/if}</div>
               {/if}
@@ -348,22 +328,23 @@
   .header-date { color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
   .daily-content { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; overflow: auto; padding: 32px; }
   .focus-content { padding: 0; overflow: hidden; }
-  .focus-workspace { position: relative; height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
-  .focus-workspace.with-sidebar { grid-template-columns: 300px minmax(0, 1fr); }
+  .focus-workspace { --sidebar-width: 300px; position: relative; height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
   .focus-primary { grid-column: 1; grid-row: 1; min-width: 0; min-height: 0; display: flex; padding: 12px 24px; }
-  .with-sidebar .focus-primary, .with-sidebar .focus-footer { grid-column: 2; }
+  /* 宽屏空间足够时不挪动；圆环会被侧栏挡住时，只让出需要的宽度。 */
+  .with-sidebar .focus-primary { margin-left: clamp(0px, calc(var(--sidebar-width) + var(--sidebar-width) + 100dvh - 144px - 100%), var(--sidebar-width)); }
   .focus-footer { grid-column: 1; grid-row: 2; display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 56px; margin: 0 24px; border-top: 1px solid var(--rule); }
+  .with-sidebar .focus-footer { margin-left: calc(var(--sidebar-width) + 24px); }
   .focus-total { display: flex; align-items: baseline; gap: 12px; color: var(--ink-secondary); white-space: nowrap; }
   .focus-total strong { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
   .work-sound { min-height: 44px; display: inline-flex; align-items: center; gap: 8px; padding: 0 8px; color: var(--ink-secondary); border-radius: var(--radius-control); }
   .work-sound:hover { background: var(--field); color: var(--ink); }
   .work-sound:disabled { opacity: .5; }
-  .task-sidebar { grid-column: 1; grid-row: 1 / 3; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--rule); }
+  .task-sidebar { position: absolute; z-index: 4; inset: 0 auto 0 0; width: var(--sidebar-width); min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--rule); background: var(--page); box-shadow: var(--shadow-float); }
   .sidebar-heading { min-height: 64px; padding: 0 20px; display: flex; align-items: center; flex-shrink: 0; }
   .sidebar-toggle { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0; white-space: nowrap; }
   .sidebar-toggle:hover { color: var(--sage); }
   .sidebar-count { color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
-  .sidebar-collapsed { position: absolute; top: 12px; left: 20px; width: max-content; border: 0; z-index: 1; }
+  .sidebar-collapsed { inset: 12px auto auto 20px; width: max-content; border: 0; background: transparent; box-shadow: none; }
   .sidebar-collapsed .sidebar-heading { padding: 0; }
   .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px 16px; }
   .sidebar-scroll[hidden] { display: none; }
@@ -373,33 +354,16 @@
   .sidebar-filters button span { font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
   .sidebar-filters button[aria-pressed='true'] { background: var(--field); color: var(--ink); font-weight: 600; }
   .sidebar-filters button:hover { background: var(--field); }
-  .sidebar-list { margin: 0; padding: 0; list-style: none; }
-  .sidebar-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) 40px; gap: 4px 8px; padding: 12px 4px; border-bottom: 1px solid var(--rule); }
-  .sidebar-row:hover { background: var(--field); }
-  .sidebar-current { background: var(--sage-soft); }
-  .sidebar-completed .sidebar-task-title { color: var(--ink-secondary); }
-  .sidebar-dragging { opacity: .5; }
-  .sidebar-drop { outline: 1px solid var(--sage); outline-offset: -1px; }
-  .sidebar-check { grid-column: 1; grid-row: 1; min-height: 40px; display: flex; justify-content: center; align-items: center; }
-  .sidebar-check input { margin: 0; cursor: pointer; }
-  .sidebar-summary { grid-column: 2; grid-row: 1; min-width: 0; align-self: center; }
-  .sidebar-task-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-weight: 500; }
-  .sidebar-meta { display: block; margin-top: 4px; color: var(--ink-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sidebar-running { color: var(--sage); }
-  .sidebar-more { grid-column: 3; grid-row: 1; align-self: start; }
-  .sidebar-drag { grid-column: 1; grid-row: 2; width: 24px; min-width: 24px; height: 40px; padding: 0; cursor: grab; }
-  .sidebar-time { grid-column: 2; grid-row: 2; align-self: center; min-width: 0; }
-  .sidebar-play { grid-column: 3; grid-row: 2; color: var(--sage); }
   .sidebar-empty { display: grid; justify-items: center; gap: 16px; padding: 40px 8px; color: var(--ink-secondary); }
   .work-empty { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 16px; color: var(--ink-secondary); }
   @media (max-width: 1000px) {
     .daily-shell { grid-template-columns: 64px minmax(0, 1fr); }
     .daily-header { padding: 0 20px; }
     .daily-header-actions { gap: 12px; }
-    .focus-workspace.with-sidebar { grid-template-columns: 280px minmax(0, 1fr); }
+    .focus-workspace { --sidebar-width: 280px; }
     .focus-primary { padding: 12px; }
     .focus-footer { margin-right: 16px; margin-left: 16px; flex-wrap: wrap; gap: 0; padding: 4px 0; }
-    .with-sidebar .work-sound span { display: none; }
+    .with-sidebar .focus-footer { margin-left: calc(var(--sidebar-width) + 16px); }
   }
 
 </style>

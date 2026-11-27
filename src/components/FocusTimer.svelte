@@ -8,6 +8,7 @@
   import { taskElapsedSeconds } from '../lib/preview-display';
   import { formatClock, formatDuration } from '../lib/preview-model';
   import { timerRingProgress } from '../lib/timer-ring';
+  import { formatTargetDuration } from '../lib/target-duration';
   import type { Task } from '../lib/types';
   import FlipClock from './FlipClock.svelte';
 
@@ -17,6 +18,7 @@
   const elapsedSeconds = $derived(taskElapsedSeconds(task, $preview, $surfaceElapsed));
   const remaining = $derived(task.targetMinutes * 60 - elapsedSeconds);
   const progress = $derived(timerRingProgress(elapsedSeconds, task.targetMinutes * 60) * 100);
+  const targetDuration = $derived(formatTargetDuration(task.targetMinutes));
   const availability = $derived(task.availability === 'expired' ? '已过有效期' : task.availability === 'scheduled' ? '未到开始时间' : '');
   const pausedStatus = $derived(task.completed ? '已完成 · 已暂停' : elapsedSeconds === 0 && $preview.activeTaskId !== task.id ? '未开始' : '已暂停');
   let primaryButton: HTMLButtonElement;
@@ -61,16 +63,15 @@
   </svg>
   <div class="focus-timer-face-content">
   <div class="focus-timer-context">
-    <h2 class="focus-timer-title" title={task.title}>{task.title}</h2>
+    <div class="focus-timer-heading">
+      <span class="focus-timer-status" class:is-running={runningHere} class:is-overtime={runningHere && remaining < 0}
+        role="img" aria-label={runningHere ? remaining < 0 ? '正在超时计时' : '正在计时' : availability || pausedStatus}></span>
+      <h2 class="focus-timer-title" title={task.title}>{task.title}</h2>
+    </div>
     {#if task.note}<p class="focus-timer-note" title={task.note}>{task.note}</p>{/if}
-    <p class="focus-timer-status" class:is-running={runningHere}>
-      <span class="focus-timer-status-dot" aria-hidden="true"></span>
-      {runningHere ? '正在计时' : availability || pausedStatus}
-    </p>
   </div>
 
   <div class="focus-timer-clock-stage">
-    <span class="focus-timer-caption">{remaining < 0 ? '超时' : '剩余时间'}</span>
     <FlipClock value={formatClock(Math.abs(remaining))} label={remaining < 0 ? '超时' : '剩余时间'} resetKey={task.id} animate={runningHere} {visible} />
   </div>
 
@@ -91,8 +92,8 @@
     </button>
   </div>
 
-  <div class="focus-timer-progress" aria-label={`已投入${formatDuration(elapsedSeconds)}，目标${task.targetMinutes}分钟`}>
-    <div class="focus-timer-progress-values"><span>已投入 <b>{formatClock(elapsedSeconds)}</b></span><span>目标 {task.targetMinutes} 分钟</span></div>
+  <div class="focus-timer-progress" aria-label={`已投入${formatDuration(elapsedSeconds)}，目标${targetDuration}`}>
+    <div class="focus-timer-progress-values"><span>已投入 <b>{formatClock(elapsedSeconds)}</b></span><span>目标 {targetDuration}</span></div>
   </div>
   </div>
   </div>
@@ -117,15 +118,15 @@
   .focus-timer-ring-track { stroke: var(--rule); }
   .focus-timer-ring-value { stroke: var(--sage); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; }
   .focus-timer-face-content { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(12px, 3cqmin, 26px); }
-  .focus-timer-context { width: 65%; min-width: 0; text-align: center; }
+  .focus-timer-context { width: 80%; min-width: 0; text-align: center; }
+  .focus-timer-heading { display: flex; align-items: center; justify-content: center; gap: 14px; min-width: 0; }
   .focus-timer-title {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    display: block;
+    min-width: 0;
     overflow: hidden;
-    overflow-wrap: anywhere;
-    font-size: clamp(18px, 4.3cqmin, 32px);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: clamp(24px, 6.4cqmin, 56px);
     line-height: 1.4;
     letter-spacing: -.02em;
   }
@@ -136,11 +137,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .focus-timer-status { display: flex; justify-content: center; align-items: center; gap: 7px; margin-top: 8px; color: var(--ink-secondary); }
-  .focus-timer-status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-  .focus-timer-status.is-running { color: var(--sage); }
+  .focus-timer-status { display: block; flex: 0 0 10px; width: 10px; height: 10px; border: 1px solid var(--paused-indicator-border); border-radius: 50%; background: var(--paused-indicator); }
+  .focus-timer-status.is-running { background: var(--indicator-running); border-color: var(--indicator-running); }
+  .focus-timer-status.is-overtime { background: var(--indicator-overtime); border-color: var(--indicator-overtime); }
   .focus-timer-clock-stage { --focus-clock-width: min(88cqw, 88cqh); display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; min-width: 0; }
-  .focus-timer-caption { color: var(--ink-secondary); }
   .focus-timer-controls { display: flex; align-items: center; justify-content: center; gap: 12px; flex-shrink: 0; }
   .focus-timer-controls button {
     display: inline-flex;
@@ -164,12 +164,11 @@
   .focus-timer-progress-values { display: flex; justify-content: center; gap: 24px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .focus-timer-progress-values b { color: var(--ink); font-weight: 500; }
   .focus-timer-error { position: absolute; bottom: 0; width: min(100%, 480px); padding: 8px; color: var(--danger); background: var(--page); text-align: center; overflow-wrap: anywhere; }
-  .is-overtime .focus-timer-caption { color: var(--overtime, #c49b78); }
   .is-overtime .focus-timer-ring-value { stroke: var(--overtime, #c49b78); }
   @container (max-width: 440px) {
     .focus-timer-face-content { gap: 6px; }
-    .focus-timer-title { -webkit-line-clamp: 1; line-clamp: 1; }
-    .focus-timer-note, .focus-timer-status { margin-top: 4px; }
+    .focus-timer-note { margin-top: 4px; }
+    .focus-timer-heading { gap: 10px; }
     .focus-timer-clock-stage { --focus-clock-width: min(76cqw, 76cqh); gap: 4px; }
     .focus-timer-progress { width: 78%; }
     .focus-timer-progress-values { gap: 12px; }

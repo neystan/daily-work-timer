@@ -27,6 +27,10 @@
     --selected-border: #bdcff5;
     --warning: #946000;
     --overtime: #986b48;
+    --indicator-running: #1465f5;
+    --indicator-overtime: #d77820;
+    --paused-indicator: #b8bec7;
+    --paused-indicator-border: #9ca3af;
     --warning-soft: #fff4db;
     --danger: #ba303b;
     --danger-soft: #fff0f1;
@@ -86,6 +90,10 @@
     --hover: #292c33;
     --text: #eff0f3;
     --overtime: #c69b78;
+    --indicator-running: #69a2ff;
+    --indicator-overtime: #ffad62;
+    --paused-indicator: #8c929c;
+    --paused-indicator-border: #8c929c;
     --secondary: #a5aab5;
     --border: #35383f;
     --accent: #92b6ff;
