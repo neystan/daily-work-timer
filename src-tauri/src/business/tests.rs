@@ -1,0 +1,1295 @@
+use super::*;
+use chrono::{Local, TimeZone};
+use std::{fs, path::PathBuf};
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        let p = std::env::temp_dir().join(format!("daily-timer-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&p).unwrap();
+        Self(p)
+    }
+    fn file(&self, n: &str) -> PathBuf {
+        self.0.join(n)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn draft(title: &str, cycle: Cycle) -> TaskDraft {
+    TaskDraft {
+        title: title.into(),
+        note: String::new(),
+        cycle,
+        target_minutes: 60.0,
+        custom_minutes: 90.0,
+        valid_from: "2026-01-01T00:00".into(),
+        valid_until: String::new(),
+    }
+}
+fn add(b: &mut Backend, title: &str, cycle: Cycle) -> String {
+    b.command(
+        Action::SaveTask {
+            draft: draft(title, cycle),
+            id: None,
+        },
+        true,
+    )
+    .unwrap()
+    .state
+    .tasks
+    .last()
+    .unwrap()
+    .id
+    .clone()
+}
+fn toggle(b: &mut Backend, id: &str) -> Snapshot {
+    b.command(
+        Action::Toggle {
+            id: Some(id.into()),
+        },
+        true,
+    )
+    .unwrap()
+}
+fn local(s: &str) -> i64 {
+    Local
+        .from_local_datetime(&chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").unwrap())
+        .single()
+        .unwrap()
+        .timestamp_millis()
+}
+
+impl Backend {
+    fn set_test_time(&mut self, utc: i64) {
+        let mono = Instant::now();
+        self.clock.fixed = Some(TimePoint { utc, mono });
+        self.last_saved = mono;
+        self.signature =
+            boundary_signature(&self.conn, utc, &self.preferences.zone().unwrap()).unwrap();
+    }
+    fn advance(&mut self, millis: i64) {
+        let now = self.clock.fixed.as_mut().unwrap();
+        now.utc += millis;
+        now.mono += Duration::from_millis(millis as u64);
+    }
+}
+
+#[test]
+fn empty_database_resume_switch_and_recover_without_offline_time() {
+    let temp = Temp::new();
+    let path = temp.file("data.sqlite3");
+    let mut b = Backend::open(&path).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    assert!(b.snapshot(true).unwrap().state.tasks.is_empty());
+    let a = add(&mut b, "A", Cycle::Daily);
+    let other = add(&mut b, "B", Cycle::Daily);
+    let record = toggle(&mut b, &a).state.active_record_id.unwrap();
+    b.advance(20_000);
+    toggle(&mut b, &a);
+    b.advance(500_000);
+    let resumed = toggle(&mut b, &a);
+    assert_eq!(
+        resumed.state.active_record_id.as_deref(),
+        Some(record.as_str())
+    );
+    b.advance(10_000);
+    b.shutdown().unwrap();
+    drop(b);
+    let mut b = Backend::open(&path).unwrap();
+    b.set_test_time(local("2026-11-27T12:00"));
+    let s = b.snapshot(true).unwrap();
+    assert!(!s.state.is_running);
+    assert_eq!(s.state.records[0].duration_seconds, 30.0);
+    toggle(&mut b, &other);
+    b.advance(1_000);
+    toggle(&mut b, &a);
+    assert_ne!(
+        b.snapshot(true).unwrap().state.active_record_id.unwrap(),
+        record
+    );
+}
+
+#[test]
+fn midnight_allocation_uses_actual_segments_and_completion_resets() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+    b.set_test_time(local("2026-11-26T23:50"));
+    let id = add(&mut b, "A", Cycle::Daily);
+    b.command(Action::Complete { id: id.clone() }, false)
+        .unwrap();
+    toggle(&mut b, &id);
+    b.advance(5 * 60_000);
+    toggle(&mut b, &id);
+    b.advance(10 * 60_000);
+    toggle(&mut b, &id);
+    b.advance(15 * 60_000);
+    let s = toggle(&mut b, &id);
+    assert_eq!(s.state.records[0].duration_seconds, 20.0 * 60.0);
+    assert_eq!(s.today_seconds, 15.0 * 60.0);
+    assert_eq!(s.state.tasks[0].elapsed_seconds, 15.0 * 60.0);
+    assert!(!s.state.tasks[0].completed);
+    let days = &s.state.records[0].allocations;
+    assert_eq!(days.len(), 2);
+    assert_eq!(days[0].date, "2026-11-26");
+    assert_eq!(days[0].duration_seconds, 300.0);
+    assert_eq!(days[1].date, "2026-11-27");
+    assert_eq!(days[1].duration_seconds, 900.0);
+}
+
+#[test]
+fn custom_period_progress_and_manual_record_replacement() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let mut d = draft("A", Cycle::Custom);
+    d.valid_from = "2026-11-26T12:00".into();
+    let id = b
+        .command(Action::SaveTask { draft: d, id: None }, true)
+        .unwrap()
+        .state
+        .tasks[0]
+        .id
+        .clone();
+    toggle(&mut b, &id);
+    b.advance(100 * 60_000);
+    let s = toggle(&mut b, &id);
+    assert_eq!(s.state.tasks[0].elapsed_seconds, 10.0 * 60.0);
+    let record = s.state.active_record_id.unwrap();
+    let s = b
+        .command(
+            Action::SaveRecord {
+                id: Some(record.clone()),
+                draft: ManualRecordDraft {
+                    task_id: id,
+                    started_at: "2026-11-26T13:25".into(),
+                    duration_minutes: 20.0,
+                },
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(s.state.records[0].id, record);
+    assert_eq!(s.state.records[0].duration_seconds, 1200.0);
+    assert_eq!(s.state.tasks[0].elapsed_seconds, 900.0);
+}
+
+#[test]
+fn export_import_deduplicates_and_corruption_is_atomic() {
+    let temp = Temp::new();
+    let mut source = Backend::open(&temp.file("source.sqlite3")).unwrap();
+    source.set_test_time(local("2026-11-26T12:00"));
+    let id = add(&mut source, "A", Cycle::Total);
+    toggle(&mut source, &id);
+    source.advance(30_000);
+    let export = temp.file("export.sqlite3");
+    source.export_to(&export).unwrap();
+    assert!(source.snapshot(false).unwrap().state.is_running);
+    let mut local = Backend::open(&temp.file("local.sqlite3")).unwrap();
+    let report = local.import_from(&export).unwrap();
+    assert_eq!((report.tasks, report.records), (1, 1));
+    let report = local.import_from(&export).unwrap();
+    assert_eq!((report.tasks, report.records, report.skipped), (0, 0, 2));
+    assert!(!local.snapshot(true).unwrap().state.is_running);
+    assert_eq!(
+        local.snapshot(true).unwrap().state.records[0].duration_seconds,
+        30.0
+    );
+    let bad = temp.file("bad.sqlite3");
+    fs::write(&bad, b"not sqlite").unwrap();
+    assert!(local.import_from(&bad).is_err());
+    assert_eq!(local.snapshot(true).unwrap().state.records.len(), 1);
+    assert!(Backend::open(&bad).is_err());
+    assert_eq!(fs::read(&bad).unwrap(), b"not sqlite");
+}
+
+#[test]
+fn running_records_cannot_be_edited_or_deleted_and_deleting_paused_record_clears_resume() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let id = add(&mut b, "A", Cycle::Total);
+    let record = toggle(&mut b, &id).state.active_record_id.unwrap();
+    assert!(b
+        .command(Action::RemoveRecord { id: record.clone() }, true)
+        .is_err());
+    toggle(&mut b, &id);
+    b.command(Action::RemoveRecord { id: record.clone() }, false)
+        .unwrap();
+    assert_ne!(toggle(&mut b, &id).state.active_record_id.unwrap(), record);
+}
+
+#[test]
+fn schedule_change_requires_pause_and_starts_a_fresh_plan() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let id = add(&mut b, "A", Cycle::Daily);
+    toggle(&mut b, &id);
+    b.advance(60_000);
+    let changed = draft("A", Cycle::Total);
+    assert!(b
+        .command(
+            Action::SaveTask {
+                draft: changed.clone(),
+                id: Some(id.clone())
+            },
+            true
+        )
+        .is_err());
+    toggle(&mut b, &id);
+    let s = b
+        .command(
+            Action::SaveTask {
+                draft: changed,
+                id: Some(id),
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(s.state.tasks[0].elapsed_seconds, 0.0);
+    assert_eq!(s.state.records[0].duration_seconds, 60.0);
+}
+
+#[test]
+fn expiry_pauses_at_the_boundary_and_checkpoint_does_not_flush_every_second() {
+    let temp = Temp::new();
+    let path = temp.file("data.sqlite3");
+    let mut b = Backend::open(&path).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let mut d = draft("A", Cycle::Daily);
+    d.valid_until = "2026-11-26T12:01".into();
+    let id = b
+        .command(Action::SaveTask { draft: d, id: None }, false)
+        .unwrap()
+        .state
+        .tasks[0]
+        .id
+        .clone();
+    toggle(&mut b, &id);
+    b.advance(1_000);
+    assert!(!b.checkpoint().unwrap());
+    b.advance(1_000);
+    assert!(b.checkpoint().unwrap());
+    b.advance(120_000);
+    assert!(b.checkpoint().unwrap());
+    let s = b.snapshot(true).unwrap();
+    assert!(!s.state.is_running);
+    assert_eq!(s.state.records[0].duration_seconds, 60.0);
+    assert_eq!(s.state.tasks[0].availability, "expired");
+}
+
+#[test]
+fn alarm_is_once_per_period_and_survives_resume_and_reopen() {
+    let temp = Temp::new();
+    let path = temp.file("data.sqlite3");
+    let mut b = Backend::open(&path).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let mut d = draft("A", Cycle::Daily);
+    d.target_minutes = 1.0;
+    let id = b
+        .command(Action::SaveTask { draft: d, id: None }, false)
+        .unwrap()
+        .state
+        .tasks[0]
+        .id
+        .clone();
+    toggle(&mut b, &id);
+    b.advance(60_000);
+    b.checkpoint().unwrap();
+    assert!(b.take_alarm());
+    assert!(!b.take_alarm());
+    toggle(&mut b, &id);
+    toggle(&mut b, &id);
+    b.advance(60_000);
+    b.shutdown().unwrap();
+    assert!(!b.take_alarm());
+    drop(b);
+    let mut b = Backend::open(&path).unwrap();
+    b.set_test_time(local("2026-11-26T13:00"));
+    toggle(&mut b, &id);
+    b.advance(60_000);
+    b.checkpoint().unwrap();
+    assert!(!b.take_alarm());
+    b.advance(24 * 60 * 60_000);
+    b.checkpoint().unwrap();
+    assert!(b.take_alarm());
+}
+
+#[test]
+fn manual_changes_and_muted_crossings_do_not_raise_an_alarm() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let mut d = draft("A", Cycle::Daily);
+    d.target_minutes = 1.0;
+    let id = b
+        .command(
+            Action::SaveTask {
+                draft: d.clone(),
+                id: None,
+            },
+            false,
+        )
+        .unwrap()
+        .state
+        .tasks[0]
+        .id
+        .clone();
+    b.command(
+        Action::SaveRecord {
+            draft: ManualRecordDraft {
+                task_id: id.clone(),
+                started_at: "2026-11-26T11:00".into(),
+                duration_minutes: 2.0,
+            },
+            id: None,
+        },
+        true,
+    )
+    .unwrap();
+    assert!(!b.take_alarm());
+    d.target_minutes = 3.0;
+    b.command(
+        Action::SaveTask {
+            draft: d,
+            id: Some(id.clone()),
+        },
+        true,
+    )
+    .unwrap();
+    toggle(&mut b, &id);
+    b.advance(60_000);
+    b.checkpoint().unwrap();
+    assert!(!b.take_alarm());
+    b.advance(24 * 60 * 60_000);
+    b.command(
+        Action::Preferences {
+            patch: PreferencePatch {
+                sound_enabled: Some(false),
+                pinned: None,
+                time_zone: None,
+            },
+        },
+        false,
+    )
+    .unwrap();
+    b.take_alarm();
+    b.advance(24 * 60 * 60_000);
+    b.checkpoint().unwrap();
+    assert!(!b.take_alarm());
+    b.command(
+        Action::Preferences {
+            patch: PreferencePatch {
+                sound_enabled: Some(true),
+                pinned: None,
+                time_zone: None,
+            },
+        },
+        false,
+    )
+    .unwrap();
+    b.advance(60_000);
+    b.checkpoint().unwrap();
+    assert!(!b.take_alarm());
+}
+
+#[test]
+fn invalid_fractional_and_unsafe_targets_leave_the_database_unchanged() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let id = add(&mut b, "Keep", Cycle::Daily);
+    for minutes in [1.5, 1e300] {
+        let mut invalid = draft("Changed", Cycle::Daily);
+        invalid.target_minutes = minutes;
+        assert!(b
+            .command(
+                Action::SaveTask {
+                    draft: invalid,
+                    id: Some(id.clone())
+                },
+                true
+            )
+            .is_err());
+        let s = b.snapshot(true).unwrap();
+        assert_eq!(s.state.tasks.len(), 1);
+        assert_eq!(s.state.tasks[0].title, "Keep");
+        assert_eq!(s.state.tasks[0].target_minutes, 60.0);
+    }
+}
+
+#[test]
+fn changing_target_preserves_ended_period_targets_and_actuals() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let id = add(&mut b, "A", Cycle::Daily);
+    toggle(&mut b, &id);
+    b.advance(40 * 60_000);
+    toggle(&mut b, &id);
+    let mut d = draft("A", Cycle::Daily);
+    d.target_minutes = 90.0;
+    let s = b
+        .command(
+            Action::SaveTask {
+                draft: d.clone(),
+                id: Some(id.clone()),
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(s.state.tasks[0].elapsed_seconds, 2400.0);
+    assert_eq!(s.state.tasks[0].target_minutes, 90.0);
+    b.advance(24 * 60 * 60_000);
+    d.target_minutes = 120.0;
+    b.command(
+        Action::SaveTask {
+            draft: d,
+            id: Some(id.clone()),
+        },
+        true,
+    )
+    .unwrap();
+    let current = task_row(&b.conn, &id).unwrap().schedule;
+    assert_eq!(
+        target_at(&b.conn, &current, local("2026-11-26T00:00")).unwrap(),
+        90.0
+    );
+    assert_eq!(
+        target_at(&b.conn, &current, local("2026-11-27T00:00")).unwrap(),
+        120.0
+    );
+    assert_eq!(
+        b.snapshot(true).unwrap().state.records[0].duration_seconds,
+        2400.0
+    );
+}
+
+#[test]
+fn importer_keeps_local_task_and_session_while_appending_new_record_ids() {
+    let temp = Temp::new();
+    let export = temp.file("copy.sqlite3");
+    let mut source = Backend::open(&temp.file("source.sqlite3")).unwrap();
+    source.set_test_time(local("2026-11-26T12:00"));
+    let id = add(&mut source, "Remote", Cycle::Total);
+    source.export_to(&export).unwrap();
+    let mut dest = Backend::open(&temp.file("dest.sqlite3")).unwrap();
+    dest.set_test_time(local("2026-11-26T12:00"));
+    dest.import_from(&export).unwrap();
+    dest.command(
+        Action::SaveTask {
+            id: Some(id.clone()),
+            draft: draft("Local", Cycle::Total),
+        },
+        false,
+    )
+    .unwrap();
+    let active = toggle(&mut dest, &id).state.active_record_id;
+    dest.advance(10_000);
+    source
+        .command(
+            Action::SaveRecord {
+                id: None,
+                draft: ManualRecordDraft {
+                    task_id: id.clone(),
+                    started_at: "2026-11-25T12:00".into(),
+                    duration_minutes: 12.5,
+                },
+            },
+            true,
+        )
+        .unwrap();
+    source.export_to(&export).unwrap();
+    let report = dest.import_from(&export).unwrap();
+    assert_eq!((report.tasks, report.records, report.skipped), (0, 1, 1));
+    let s = dest.snapshot(true).unwrap();
+    assert_eq!(s.state.tasks[0].title, "Local");
+    assert_eq!(s.state.active_record_id, active);
+    assert!(s.state.is_running);
+    assert_eq!(s.state.records.len(), 2);
+}
+
+#[test]
+fn import_failure_rolls_back_prior_inserts_and_timer_flush() {
+    let temp = Temp::new();
+    let source_path = temp.file("source.sqlite3");
+    let mut source = Backend::open(&source_path).unwrap();
+    source.set_test_time(local("2026-11-26T12:00"));
+    add(&mut source, "First", Cycle::Total);
+    add(&mut source, "Second", Cycle::Total);
+    source.shutdown().unwrap();
+    drop(source);
+    let mut dest = Backend::open(&temp.file("dest.sqlite3")).unwrap();
+    dest.set_test_time(local("2026-11-26T12:00"));
+    let id = add(&mut dest, "Existing", Cycle::Total);
+    toggle(&mut dest, &id);
+    dest.advance(20_000);
+    dest.conn.execute_batch("CREATE TEMP TRIGGER fail_import BEFORE INSERT ON tasks WHEN json_extract(NEW.draft,'$.title')='Second' BEGIN SELECT RAISE(ABORT,'injected write failure'); END;").unwrap();
+    assert!(dest.import_from(&source_path).is_err());
+    assert_eq!(task_rows(&dest.conn).unwrap().len(), 1);
+    assert_eq!(
+        overlap_sum(
+            &dest.conn,
+            None,
+            local("2026-11-26T00:00"),
+            local("2026-11-27T00:00")
+        )
+        .unwrap(),
+        0
+    );
+    assert!(dest.session.running.is_some());
+    dest.conn.execute_batch("DROP TRIGGER fail_import").unwrap();
+    assert_eq!(
+        dest.snapshot(true).unwrap().state.records[0].duration_seconds,
+        20.0
+    );
+}
+
+#[test]
+fn paused_total_task_still_notifies_at_midnight_and_unknown_versions_are_preserved() {
+    let temp = Temp::new();
+    let path = temp.file("version.sqlite3");
+    let mut b = Backend::open(&path).unwrap();
+    b.set_test_time(local("2026-11-26T23:59"));
+    add(&mut b, "A", Cycle::Total);
+    b.advance(60_000);
+    assert!(b.checkpoint().unwrap());
+    b.shutdown().unwrap();
+    drop(b);
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", 999).unwrap();
+    }
+    let bytes = fs::read(&path).unwrap();
+    assert!(Backend::open(&path).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn manual_actuals_outside_validity_do_not_create_plan_progress() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let mut d = draft("A", Cycle::Total);
+    d.valid_from = "2026-11-26T12:00".into();
+    d.valid_until = "2026-11-26T13:00".into();
+    let id = b
+        .command(Action::SaveTask { draft: d, id: None }, true)
+        .unwrap()
+        .state
+        .tasks[0]
+        .id
+        .clone();
+    for started_at in ["2026-11-26T11:00", "2026-11-26T14:00"] {
+        b.command(
+            Action::SaveRecord {
+                id: None,
+                draft: ManualRecordDraft {
+                    task_id: id.clone(),
+                    started_at: started_at.into(),
+                    duration_minutes: 30.0,
+                },
+            },
+            true,
+        )
+        .unwrap();
+    }
+    let s = b.snapshot(true).unwrap();
+    assert_eq!(s.today_seconds, 3600.0);
+    assert_eq!(s.state.tasks[0].elapsed_seconds, 0.0);
+    assert_eq!(s.state.records.len(), 2);
+}
+
+#[test]
+fn command_snapshot_read_failure_rolls_back_the_write_and_session() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let id = add(&mut b, "Existing", Cycle::Total);
+    b.conn.execute("INSERT INTO records(id,task_id,started_ms,source) VALUES('unreadable-history',?1,?2,'manual')", params![id, i64::MAX]).unwrap();
+    assert!(b
+        .command(
+            Action::SaveTask {
+                draft: draft("Must roll back", Cycle::Total),
+                id: None
+            },
+            true
+        )
+        .is_err());
+    let rows = task_rows(&b.conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].draft.title, "Existing");
+    assert_eq!(b.session.saved.selected, id);
+}
+
+#[test]
+fn failed_shutdown_freezes_time_until_the_pause_can_be_saved() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let id = add(&mut b, "A", Cycle::Total);
+    let record = toggle(&mut b, &id).state.active_record_id;
+    b.advance(20_000);
+    b.conn.execute_batch("CREATE TEMP TRIGGER fail_pause BEFORE UPDATE ON segments BEGIN SELECT RAISE(ABORT,'injected full disk'); END;").unwrap();
+    assert!(b.shutdown().is_err());
+    b.advance(60 * 60_000);
+    let s = b.snapshot(true).unwrap();
+    assert!(!s.state.is_running);
+    assert_eq!(s.state.records[0].duration_seconds, 20.0);
+    assert!(b.checkpoint().is_err());
+    assert!(b.shutdown().is_err());
+    b.conn.execute_batch("DROP TRIGGER fail_pause").unwrap();
+    assert!(b.checkpoint().unwrap());
+    let s = b.snapshot(true).unwrap();
+    assert!(!s.state.is_running);
+    assert_eq!(s.state.records[0].duration_seconds, 20.0);
+    assert_eq!(s.state.active_record_id, record);
+    toggle(&mut b, &id);
+    b.advance(10_000);
+    let s = toggle(&mut b, &id);
+    assert_eq!(s.state.records[0].duration_seconds, 30.0);
+}
+
+#[test]
+fn advancing_a_future_validity_makes_daily_weekly_and_total_progress_available() {
+    for cycle in [Cycle::Daily, Cycle::Weekly, Cycle::Total] {
+        let temp = Temp::new();
+        let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+        b.set_test_time(local("2026-11-26T12:00"));
+        let mut d = draft("Future", cycle);
+        d.valid_from = "2026-12-01T00:00".into();
+        let id = b
+            .command(
+                Action::SaveTask {
+                    draft: d.clone(),
+                    id: None,
+                },
+                false,
+            )
+            .unwrap()
+            .state
+            .tasks[0]
+            .id
+            .clone();
+        b.command(
+            Action::SaveRecord {
+                draft: ManualRecordDraft {
+                    task_id: id.clone(),
+                    started_at: "2026-11-26T11:00".into(),
+                    duration_minutes: 10.0,
+                },
+                id: None,
+            },
+            false,
+        )
+        .unwrap();
+        d.valid_from = "2026-11-26T00:00".into();
+        let s = b
+            .command(
+                Action::SaveTask {
+                    draft: d,
+                    id: Some(id),
+                },
+                true,
+            )
+            .unwrap();
+        assert_eq!(s.state.tasks[0].elapsed_seconds, 600.0);
+        assert_eq!(s.state.tasks[0].availability, "active");
+    }
+}
+
+#[test]
+fn explicit_power_cutoff_excludes_time_after_the_callback_even_after_a_late_flush() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let id = add(&mut b, "A", Cycle::Total);
+    toggle(&mut b, &id);
+    b.advance(20_000);
+    let cutoff = b.clock.now();
+    b.advance(60 * 60_000);
+    b.checkpoint().unwrap();
+    let revision = b.revision();
+    b.freeze_at(cutoff.utc, cutoff.mono);
+    assert!(b.revision() > revision);
+    let s = b.snapshot(true).unwrap();
+    assert!(!s.state.is_running);
+    assert_eq!(s.state.records[0].duration_seconds, 20.0);
+    assert_eq!(s.today_seconds, 20.0);
+    assert_eq!(s.state.records[0].allocations[0].duration_seconds, 20.0);
+    b.shutdown().unwrap();
+    assert_eq!(
+        b.snapshot(true).unwrap().state.records[0].duration_seconds,
+        20.0
+    );
+}
+
+#[test]
+fn unannounced_resume_pauses_at_last_saved_checkpoint() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("data.sqlite3")).unwrap();
+    b.set_test_time(local("2026-11-26T12:00"));
+    let id = add(&mut b, "A", Cycle::Total);
+    toggle(&mut b, &id);
+    b.advance(20_000);
+    b.checkpoint().unwrap();
+    b.advance(1_000);
+    b.advance(60 * 60_000);
+    b.pause_after_unannounced_resume();
+    let s = b.snapshot(true).unwrap();
+    assert!(!s.state.is_running);
+    assert_eq!(s.state.records[0].duration_seconds, 20.0);
+    b.shutdown().unwrap();
+    assert_eq!(
+        b.snapshot(true).unwrap().state.records[0].duration_seconds,
+        20.0
+    );
+}
+
+fn utc(s: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .unwrap()
+        .timestamp_millis()
+}
+
+fn zone(b: &mut Backend, name: &str) -> Result<Snapshot, String> {
+    b.command(
+        Action::Preferences {
+            patch: PreferencePatch {
+                time_zone: Some(name.into()),
+                ..PreferencePatch::default()
+            },
+        },
+        true,
+    )
+}
+
+#[test]
+fn time_zone_preferences_default_for_old_files_and_persist_in_v1() {
+    let temp = Temp::new();
+    let path = temp.file("time-zone.sqlite3");
+    let mut b = Backend::open(&path).unwrap();
+    assert_eq!(b.snapshot(false).unwrap().preferences.time_zone, "system");
+    b.conn.execute(r#"UPDATE meta SET value='{"soundEnabled":false,"pinned":true}' WHERE key='preferences'"#, []).unwrap();
+    drop(b);
+    let mut b = Backend::open(&path).unwrap();
+    assert_eq!(b.snapshot(false).unwrap().preferences.time_zone, "system");
+    assert!(!b.snapshot(false).unwrap().preferences.sound_enabled);
+    zone(&mut b, "Asia/Shanghai").unwrap();
+    drop(b);
+    let mut b = Backend::open(&path).unwrap();
+    assert_eq!(
+        b.snapshot(false).unwrap().preferences.time_zone,
+        "Asia/Shanghai"
+    );
+    assert_eq!(
+        b.conn
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn invalid_time_zone_rolls_back_preferences_and_pending_timer_flush() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("invalid-zone.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-26T12:00:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let id = add(&mut b, "Keep", Cycle::Daily);
+    toggle(&mut b, &id);
+    b.advance(20_000);
+    assert!(zone(&mut b, "Mars/Olympus").is_err());
+    assert!(zone(&mut b, "").is_err());
+    assert_eq!(b.preferences.time_zone, "UTC");
+    assert_eq!(
+        overlap_sum(
+            &b.conn,
+            None,
+            utc("2026-11-26T00:00:00Z"),
+            utc("2026-11-27T00:00:00Z")
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        b.snapshot(true).unwrap().state.records[0].duration_seconds,
+        20.0
+    );
+}
+
+#[test]
+fn selected_zone_controls_manual_input_and_history_midnight_without_changing_instants() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("zone-history.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-27T01:00:00Z"));
+    zone(&mut b, "Asia/Shanghai").unwrap();
+    let id = add(&mut b, "A", Cycle::Daily);
+    let s = b
+        .command(
+            Action::SaveRecord {
+                id: None,
+                draft: ManualRecordDraft {
+                    task_id: id.clone(),
+                    started_at: "2026-11-26T23:50".into(),
+                    duration_minutes: 20.0,
+                },
+            },
+            true,
+        )
+        .unwrap();
+    let record_id = s.state.records[0].id.clone();
+    assert_eq!(s.state.records[0].started_at, "2026-11-26T15:50:00.000Z");
+    assert_eq!(s.today_seconds, 600.0);
+    assert_eq!(
+        s.state.records[0]
+            .allocations
+            .iter()
+            .map(|a| (a.date.as_str(), a.duration_seconds))
+            .collect::<Vec<_>>(),
+        vec![("2026-11-26", 600.0), ("2026-11-27", 600.0)]
+    );
+    let from = task_row(&b.conn, &id).unwrap().from;
+    let s = zone(&mut b, "UTC").unwrap();
+    assert_eq!(task_row(&b.conn, &id).unwrap().from, from);
+    assert_eq!(s.state.tasks[0].valid_from, "2025-12-31T16:00:00.000+00:00");
+    assert_eq!(s.today_seconds, 0.0);
+    assert_eq!(s.state.records[0].id, record_id);
+    assert_eq!(s.state.records[0].duration_seconds, 1200.0);
+    assert_eq!(s.state.records[0].allocations.len(), 1);
+    assert_eq!(s.state.records[0].allocations[0].date, "2026-11-26");
+    assert_eq!(s.state.records[0].allocations[0].duration_seconds, 1200.0);
+}
+
+#[test]
+fn selected_zone_daily_and_monday_week_boundaries_and_dst_use_calendar_days() {
+    let ny = AppTimeZone::parse("America/New_York").unwrap();
+    for (instant, hours) in [("2026-03-08T16:00:00Z", 23), ("2026-11-01T16:00:00Z", 25)] {
+        let (from, until) = day_bounds(utc(instant), &ny).unwrap();
+        assert_eq!(until - from, hours * 60 * 60_000);
+    }
+    let weekly = Schedule {
+        id: "s".into(),
+        task: "t".into(),
+        cycle: Cycle::Weekly,
+        custom_ms: 90 * 60_000,
+        from: utc("2026-01-01T00:00:00Z"),
+        until: None,
+    };
+    let (from, until) = period(&weekly, utc("2026-11-02T02:00:00Z"), &ny).unwrap();
+    assert_eq!(from, utc("2026-10-26T04:00:00Z"));
+    assert_eq!(until, utc("2026-11-02T05:00:00Z"));
+    let custom = Schedule {
+        cycle: Cycle::Custom,
+        ..weekly
+    };
+    let now = utc("2026-11-01T06:30:00Z");
+    let a = period(&custom, now, &ny).unwrap();
+    let b = period(&custom, now, &AppTimeZone::parse("Asia/Shanghai").unwrap()).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.1 - a.0, 90 * 60_000);
+}
+
+#[test]
+fn selected_zone_parsing_rejects_dst_gap_and_chooses_first_fold() {
+    let ny = AppTimeZone::parse("America/New_York").unwrap();
+    assert!(parse_timestamp("2026-03-08T02:30", false, &ny).is_err());
+    assert_eq!(
+        parse_timestamp("2026-11-01T01:30", false, &ny).unwrap(),
+        utc("2026-11-01T05:30:00Z")
+    );
+    assert_eq!(
+        parse_timestamp("2026-11-01T01:30:00-05:00", false, &ny).unwrap(),
+        utc("2026-11-01T06:30:00Z")
+    );
+    assert_eq!(
+        parse_timestamp("2026-03-08", true, &ny).unwrap(),
+        utc("2026-03-09T04:00:00Z")
+    );
+}
+
+#[test]
+fn time_zone_switch_preserves_current_target_completion_alarm_and_running_session() {
+    let temp = Temp::new();
+    let path = temp.file("zone-switch.sqlite3");
+    let mut b = Backend::open(&path).unwrap();
+    b.set_test_time(utc("2026-11-26T12:00:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let mut d = draft("A", Cycle::Daily);
+    d.target_minutes = 1.0;
+    let id = b
+        .command(
+            Action::SaveTask {
+                draft: d.clone(),
+                id: None,
+            },
+            true,
+        )
+        .unwrap()
+        .state
+        .tasks[0]
+        .id
+        .clone();
+    b.advance(24 * 60 * 60_000);
+    d.target_minutes = 2.0;
+    b.command(
+        Action::SaveTask {
+            draft: d,
+            id: Some(id.clone()),
+        },
+        true,
+    )
+    .unwrap();
+    b.command(Action::Complete { id: id.clone() }, true)
+        .unwrap();
+    let record = toggle(&mut b, &id).state.active_record_id;
+    b.advance(2 * 60_000);
+    b.checkpoint().unwrap();
+    assert!(b.take_alarm());
+    let schedule_id = task_row(&b.conn, &id).unwrap().schedule;
+    let s = zone(&mut b, "Asia/Shanghai").unwrap();
+    assert_eq!(s.state.tasks[0].target_minutes, 2.0);
+    assert!(s.state.tasks[0].completed);
+    assert!(s.state.is_running);
+    assert_eq!(s.state.active_record_id, record);
+    assert_eq!(task_row(&b.conn, &id).unwrap().schedule, schedule_id);
+    assert_eq!(s.state.records[0].duration_seconds, 120.0);
+    assert!(!b.take_alarm());
+    b.advance(60_000);
+    b.checkpoint().unwrap();
+    assert!(!b.take_alarm());
+    let mut changed = draft("A", Cycle::Daily);
+    changed.valid_from = s.state.tasks[0].valid_from.clone();
+    changed.target_minutes = 3.0;
+    assert_eq!(
+        b.command(
+            Action::SaveTask {
+                draft: changed,
+                id: Some(id.clone())
+            },
+            true
+        )
+        .unwrap()
+        .state
+        .tasks[0]
+            .target_minutes,
+        3.0
+    );
+    assert!(zone(&mut b, "UTC").unwrap().state.tasks[0].completed);
+    b.shutdown().unwrap();
+    drop(b);
+    let mut b = Backend::open(&path).unwrap();
+    b.set_test_time(utc("2026-11-27T18:00:00Z"));
+    let s = b.snapshot(true).unwrap();
+    assert!(!s.state.is_running);
+    assert_eq!(s.state.records[0].duration_seconds, 180.0);
+    assert!(s.state.tasks[0].completed);
+    assert_eq!(s.state.tasks[0].target_minutes, 3.0);
+    assert!(!b.take_alarm());
+}
+
+#[test]
+fn changing_zone_with_newly_reached_progress_does_not_raise_an_alarm() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("reached-zone.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-27T00:30:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let id = add(&mut b, "A", Cycle::Daily);
+    b.command(
+        Action::SaveRecord {
+            id: None,
+            draft: ManualRecordDraft {
+                task_id: id.clone(),
+                started_at: "2026-11-26T23:00:00Z".into(),
+                duration_minutes: 70.0,
+            },
+        },
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        b.snapshot(true).unwrap().state.tasks[0].elapsed_seconds,
+        600.0
+    );
+    let s = zone(&mut b, "America/New_York").unwrap();
+    assert_eq!(s.state.tasks[0].elapsed_seconds, 4200.0);
+    assert!(!b.take_alarm());
+    toggle(&mut b, &id);
+    b.advance(60_000);
+    b.checkpoint().unwrap();
+    assert!(!b.take_alarm());
+}
+
+#[test]
+fn validity_round_trip_keeps_fold_occurrence_and_milliseconds_after_zone_change() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("precise-validity.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-01T16:00:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let mut d = draft("Before", Cycle::Daily);
+    d.valid_from = "2026-11-01T01:15:22.789-05:00".into();
+    d.valid_until = "2026-11-02T01:15:22.456-05:00".into();
+    let s = b
+        .command(
+            Action::SaveTask {
+                draft: d.clone(),
+                id: None,
+            },
+            true,
+        )
+        .unwrap();
+    let id = s.state.tasks[0].id.clone();
+    let row = task_row(&b.conn, &id).unwrap();
+    let original = (row.from, row.until, row.schedule);
+    zone(&mut b, "Asia/Shanghai").unwrap();
+    let s = zone(&mut b, "America/New_York").unwrap();
+    assert_eq!(s.state.tasks[0].valid_from, "2026-11-01T01:15:22.789-05:00");
+    d.title = "After".into();
+    d.valid_from = s.state.tasks[0].valid_from.clone();
+    d.valid_until = s.state.tasks[0].valid_until.clone();
+    b.command(
+        Action::SaveTask {
+            draft: d,
+            id: Some(id.clone()),
+        },
+        true,
+    )
+    .unwrap();
+    let row = task_row(&b.conn, &id).unwrap();
+    assert_eq!((row.from, row.until, row.schedule), original);
+}
+
+#[test]
+fn failed_zone_preference_write_rolls_back_transferred_completion_and_actuals() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("atomic-zone.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-26T12:00:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let id = add(&mut b, "A", Cycle::Daily);
+    b.command(Action::Complete { id: id.clone() }, false)
+        .unwrap();
+    let record = toggle(&mut b, &id).state.active_record_id;
+    b.advance(20_000);
+    b.conn.execute_batch("CREATE TEMP TRIGGER fail_zone BEFORE UPDATE ON meta WHEN NEW.key='preferences' BEGIN SELECT RAISE(ABORT,'injected settings failure'); END;").unwrap();
+    assert!(zone(&mut b, "Asia/Shanghai").is_err());
+    assert_eq!(b.preferences.time_zone, "UTC");
+    assert_eq!(
+        read_meta::<Preferences>(&b.conn, "preferences")
+            .unwrap()
+            .time_zone,
+        "UTC"
+    );
+    assert_eq!(
+        b.conn
+            .query_row("SELECT COUNT(*) FROM completions", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        overlap_sum(
+            &b.conn,
+            None,
+            utc("2026-11-26T00:00:00Z"),
+            utc("2026-11-27T00:00:00Z")
+        )
+        .unwrap(),
+        0
+    );
+    assert!(b.session.running.is_some());
+    assert_eq!(b.session.saved.record, record);
+    b.conn.execute_batch("DROP TRIGGER fail_zone").unwrap();
+    let s = zone(&mut b, "Asia/Shanghai").unwrap();
+    assert!(s.state.tasks[0].completed);
+    assert_eq!(s.state.records[0].duration_seconds, 20.0);
+}
+
+#[test]
+fn daylight_saving_changes_keep_timer_duration_in_actual_minutes() {
+    for instant in ["2026-03-08T06:30:00Z", "2026-11-01T05:30:00Z"] {
+        let temp = Temp::new();
+        let mut b = Backend::open(&temp.file("dst-actuals.sqlite3")).unwrap();
+        b.set_test_time(utc(instant));
+        zone(&mut b, "America/New_York").unwrap();
+        let id = add(&mut b, "A", Cycle::Daily);
+        toggle(&mut b, &id);
+        b.advance(120 * 60_000);
+        let s = toggle(&mut b, &id);
+        assert_eq!(s.state.records[0].duration_seconds, 7200.0);
+        assert_eq!(s.state.tasks[0].elapsed_seconds, 7200.0);
+        assert_eq!(s.today_seconds, 7200.0);
+        assert_eq!(s.state.records[0].allocations.len(), 1);
+        assert_eq!(s.state.records[0].allocations[0].duration_seconds, 7200.0);
+    }
+}
+
+fn legacy_file(path: &Path, from_text: &str, until_text: &str, from: i64, until: i64) -> String {
+    let mut b = Backend::open(path).unwrap();
+    b.set_test_time(from + 60 * 60_000);
+    let mut d = draft("Legacy task", Cycle::Daily);
+    d.valid_from = Utc.timestamp_millis_opt(from).unwrap().to_rfc3339();
+    d.valid_until = Utc.timestamp_millis_opt(until).unwrap().to_rfc3339();
+    let id = b
+        .command(Action::SaveTask { draft: d, id: None }, true)
+        .unwrap()
+        .state
+        .tasks[0]
+        .id
+        .clone();
+    b.command(
+        Action::SaveRecord {
+            id: None,
+            draft: ManualRecordDraft {
+                task_id: id.clone(),
+                started_at: Utc.timestamp_millis_opt(from).unwrap().to_rfc3339(),
+                duration_minutes: 1.0,
+            },
+        },
+        true,
+    )
+    .unwrap();
+    b.command(Action::Complete { id: id.clone() }, false)
+        .unwrap();
+    let mut stored = task_row(&b.conn, &id).unwrap().draft;
+    stored.valid_from = from_text.into();
+    stored.valid_until = until_text.into();
+    b.conn
+        .execute(
+            "UPDATE tasks SET draft=?1 WHERE id=?2",
+            params![serde_json::to_string(&stored).unwrap(), id],
+        )
+        .unwrap();
+    b.conn.execute(r#"UPDATE meta SET value='{"soundEnabled":true,"pinned":true}' WHERE key='preferences'"#, []).unwrap();
+    id
+}
+
+#[test]
+fn legacy_naive_validity_survives_zone_switch_reopen_and_export_import() {
+    let temp = Temp::new();
+    let path = temp.file("legacy.sqlite3");
+    let from = parse_timestamp("2026-11-26T00:00", false, &AppTimeZone::System).unwrap();
+    let until = parse_timestamp("2026-11-26", true, &AppTimeZone::System).unwrap();
+    let id = legacy_file(&path, "2026-11-26T00:00", "2026-11-26", from, until);
+    let mut b = Backend::open(&path).unwrap();
+    b.set_test_time(from + 60 * 60_000);
+    let original_schedule = task_row(&b.conn, &id).unwrap().schedule;
+    zone(&mut b, "Asia/Shanghai").unwrap();
+    let stored = task_row(&b.conn, &id).unwrap();
+    assert_eq!((stored.from, stored.until), (from, Some(until)));
+    assert_eq!(stored.schedule, original_schedule);
+    assert!(chrono::DateTime::parse_from_rfc3339(&stored.draft.valid_from).is_ok());
+    assert_eq!(utc(&stored.draft.valid_until), until);
+    drop(b);
+    let mut b = Backend::open(&path).unwrap();
+    b.set_test_time(from + 60 * 60_000);
+    let export = temp.file("legacy-export.sqlite3");
+    b.export_to(&export).unwrap();
+    let receiver_path = temp.file("receiver.sqlite3");
+    let mut receiver = Backend::open(&receiver_path).unwrap();
+    zone(&mut receiver, "UTC").unwrap();
+    let report = receiver.import_from(&export).unwrap();
+    assert_eq!((report.tasks, report.records), (1, 1));
+    drop(receiver);
+    let mut receiver = Backend::open(&receiver_path).unwrap();
+    let s = receiver.snapshot(true).unwrap();
+    assert_eq!(s.state.records[0].duration_seconds, 60.0);
+    let stored = task_row(&receiver.conn, &id).unwrap();
+    assert_eq!((stored.from, stored.until), (from, Some(until)));
+}
+
+#[test]
+fn foreign_legacy_wall_time_imports_into_both_zones_without_losing_fold_or_millis() {
+    let temp = Temp::new();
+    let source_path = temp.file("foreign-legacy.sqlite3");
+    let wall = "2026-11-01T01:15:22.789";
+    let mut from = utc("2026-11-01T01:15:22.789-05:00");
+    if parse_timestamp(wall, false, &AppTimeZone::System).unwrap() == from {
+        from = utc("2026-11-01T01:15:22.789-04:00");
+    }
+    let until = utc("2026-11-03T00:00:00-05:00");
+    let id = legacy_file(&source_path, wall, "2026-11-02", from, until);
+    let mut source = Backend::open(&source_path).unwrap();
+    source
+        .export_to(&temp.file("foreign-export.sqlite3"))
+        .unwrap();
+    drop(source);
+    let original = fs::read(&source_path).unwrap();
+    for (index, name) in ["UTC", "Asia/Shanghai"].into_iter().enumerate() {
+        let receiver_path = temp.file(&format!("receiver-{index}.sqlite3"));
+        let mut receiver = Backend::open(&receiver_path).unwrap();
+        zone(&mut receiver, name).unwrap();
+        let report = receiver.import_from(&source_path).unwrap();
+        assert_eq!((report.tasks, report.records), (1, 1));
+        let stored = task_row(&receiver.conn, &id).unwrap();
+        assert_eq!((stored.from, stored.until), (from, Some(until)));
+        assert_eq!(utc(&stored.draft.valid_from), from);
+        assert_eq!(stored.draft.valid_until, "2026-11-03T05:00:00.000Z");
+        drop(receiver);
+        let mut receiver = Backend::open(&receiver_path).unwrap();
+        assert_eq!(
+            receiver.snapshot(true).unwrap().state.records[0].duration_seconds,
+            60.0
+        );
+    }
+    assert_eq!(fs::read(&source_path).unwrap(), original);
+}
+
+#[test]
+fn legacy_calendar_and_explicit_timestamp_corruption_are_rejected_atomically() {
+    let temp = Temp::new();
+    let from = utc("2026-11-26T00:00:00Z");
+    let until = utc("2026-11-27T00:00:00Z");
+    for (index, (start, end)) in [
+        ("2026-02-30T00:00", "2026-11-26"),
+        ("2026-11-26T25:00", "2026-11-26"),
+        ("2026-11-26T00:00", "2026-11-31"),
+        ("2026-11-26T00:00", ""),
+        ("2026-11-26T00:00:00.001Z", "2026-11-26"),
+        ("2026-11-26T00:00", "2026-11-27T00:00:00.001Z"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = temp.file(&format!("invalid-legacy-{index}.sqlite3"));
+        legacy_file(&path, start, end, from, until);
+        let original = fs::read(&path).unwrap();
+        assert!(Backend::open(&path).is_err(), "accepted {start} / {end}");
+        let mut receiver = Backend::open(&temp.file(&format!("receiver-{index}.sqlite3"))).unwrap();
+        assert!(receiver.import_from(&path).is_err());
+        assert!(task_rows(&receiver.conn).unwrap().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn legacy_validity_canonicalization_rolls_back_with_failed_zone_or_import() {
+    let temp = Temp::new();
+    let path = temp.file("legacy-atomic.sqlite3");
+    let from = parse_timestamp("2026-11-26T00:00", false, &AppTimeZone::System).unwrap();
+    let until = parse_timestamp("2026-11-26", true, &AppTimeZone::System).unwrap();
+    let id = legacy_file(&path, "2026-11-26T00:00", "2026-11-26", from, until);
+    let mut source = Backend::open(&path).unwrap();
+    source.conn.execute_batch("CREATE TEMP TRIGGER fail_zone BEFORE UPDATE ON meta WHEN NEW.key='preferences' BEGIN SELECT RAISE(ABORT,'injected settings failure'); END;").unwrap();
+    assert!(zone(&mut source, "Asia/Shanghai").is_err());
+    assert_eq!(source.preferences.time_zone, "system");
+    let stored = task_row(&source.conn, &id).unwrap();
+    assert_eq!(stored.draft.valid_from, "2026-11-26T00:00");
+    assert_eq!(stored.draft.valid_until, "2026-11-26");
+    let mut receiver = Backend::open(&temp.file("receiver.sqlite3")).unwrap();
+    zone(&mut receiver, "UTC").unwrap();
+    receiver.conn.execute_batch("CREATE TEMP TRIGGER fail_import BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT,'injected record failure'); END;").unwrap();
+    assert!(receiver.import_from(&path).is_err());
+    assert!(task_rows(&receiver.conn).unwrap().is_empty());
+    receiver
+        .conn
+        .execute_batch("DROP TRIGGER fail_import")
+        .unwrap();
+    receiver.import_from(&path).unwrap();
+    assert!(chrono::DateTime::parse_from_rfc3339(
+        &task_row(&receiver.conn, &id).unwrap().draft.valid_from
+    )
+    .is_ok());
+}

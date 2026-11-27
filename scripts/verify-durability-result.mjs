@@ -1,0 +1,35 @@
+// Independently check raw child evidence and recompute fractional loss bounds.
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+const directory = resolve(process.argv[2] || '');
+assert(process.argv[2], 'Pass the disposable runner output directory');
+const read = (file) => JSON.parse(readFileSync(join(directory, file), 'utf8').replace(/^\uFEFF/, ''));
+const runner = read('runner-result.json');
+assert.equal(runner.Passed, true);
+assert.equal(runner.ComputerUse, false);
+assert.equal(runner.UserDataAccessed, false);
+assert(runner.CrashCases.length >= 2);
+const cases = runner.CrashCases.map((entry, index) => {
+  const heartbeat = read(`crash-${index + 1}/heartbeat.json`);
+  const recovered = read(`crash-${index + 1}/recover-result.json`);
+  const ready = read(`crash-${index + 1}/ready.json`);
+  assert.equal(heartbeat.pid, entry.ChildPid);
+  assert.equal(ready.pid, entry.ChildPid);
+  assert.equal(recovered.passed, true);
+  assert(Object.values(recovered.checks).every((value) => value === true));
+  assert.equal(recovered.taskId, ready.taskId);
+  assert.equal(recovered.recordId, ready.recordId);
+  const age = (entry.KillAfterUtcMs - heartbeat.utcMs) / 1000;
+  assert(age >= 0 && age <= 0.5, 'Final heartbeat must tightly precede verified child termination');
+  const lower = Math.max(0, heartbeat.timerElapsedLowerBoundMs / 1000 - recovered.durationSeconds);
+  const upper = heartbeat.timerElapsedUpperBoundMs / 1000 + age - recovered.durationSeconds;
+  assert(lower <= upper && upper <= 5 && upper >= 0);
+  return { requestedKillSeconds: entry.RequestedKillSeconds, lastLiveSeconds: heartbeat.elapsedSeconds, recoveredSeconds: recovered.durationSeconds, lossLowerSeconds: lower, lossUpperSeconds: upper, heartbeatAgeSeconds: age, paused: recovered.paused, noOfflineTime: recovered.noOfflineTime };
+});
+const transfer = read('transfer/migration-result.json');
+assert.equal(transfer.passed, true);
+assert(Object.values(transfer.checks).every((value) => value === true));
+const verified = { passed: true, crashCases: cases, transferCounts: transfer.counts, transferCheckCount: Object.keys(transfer.checks).length, evidence: 'Original raw heartbeats, kill UTC boundaries, recovered SQL data and transfer assertions; no process rerun', note: 'Use these fractional bounds: initial PowerShell runner selected an integer Math.Max overload. The runner now explicitly uses doubles.' };
+writeFileSync(join(directory, 'verified-result.json'), JSON.stringify(verified, null, 2));
+console.log(JSON.stringify(verified, null, 2));

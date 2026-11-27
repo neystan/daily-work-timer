@@ -1,0 +1,36 @@
+{
+  "name": "daily-work-timer",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
+    "dev:desktop": "vite --host 127.0.0.1 --port 5174 --strictPort",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    "tauri": "tauri",
+    "desktop:dev": "node scripts/desktop.mjs dev",
+    "desktop:build": "node scripts/desktop.mjs build --no-bundle",
+    "desktop:info": "node scripts/desktop.mjs info",
+    "desktop:package": "node scripts/desktop.mjs build --config src-tauri/tauri.bundle.conf.json",
+    "desktop:bundle": "node scripts/desktop.mjs bundle --config src-tauri/tauri.bundle.conf.json --bundles nsis --ci --no-sign --no-binary-patching",
+    "desktop:test-business": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-business.ps1",
+    "desktop:test-durability": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-durability.ps1",
+    "desktop:check": "node scripts/desktop.mjs cargo check --manifest-path src-tauri/Cargo.toml"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.12.5",
+    "@lucide/svelte": "1.81.0",
+    "svelte": "5.59.2"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.6",
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
+    "@types/node": "^24.0.0",
+    "svelte-check": "4.7.8",
+    "typescript": "~5.9.3",
+    "vite": "8.3.8"
+  }
+}

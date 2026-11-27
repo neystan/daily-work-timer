@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-business-probe-failed-pause"
+description = "Enables the business_probe_failed_pause command without any pre-configured scope."
+commands.allow = ["business_probe_failed_pause"]
+
+[[permission]]
+identifier = "deny-business-probe-failed-pause"
+description = "Denies the business_probe_failed_pause command without any pre-configured scope."
+commands.deny = ["business_probe_failed_pause"]

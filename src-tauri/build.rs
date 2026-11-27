@@ -1,0 +1,21 @@
+fn main() {
+    // Register app commands with the ACL instead of exposing them by default.
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
+        tauri_build::AppManifest::new().commands(&[
+            "native_open_timer",
+            "native_open_main",
+            "native_set_pinned",
+            "native_runtime_info",
+            "native_probe_report",
+            "backend_snapshot",
+            "backend_command",
+            "backend_export",
+            "backend_import",
+            "business_probe_transfer",
+            "business_probe_write_lock",
+            "business_probe_failed_pause",
+            "business_probe_finish",
+        ]),
+    ))
+    .expect("failed to build Tauri feasibility shell");
+}

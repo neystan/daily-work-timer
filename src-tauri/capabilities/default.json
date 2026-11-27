@@ -1,0 +1,24 @@
+{
+  "identifier": "default",
+  "description": "Local timer window: durable timer commands, import/export dialogs, native modes and dragging.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": [
+    "allow-native-open-timer",
+    "allow-native-open-main",
+    "allow-native-set-pinned",
+    "allow-native-runtime-info",
+    "allow-native-probe-report",
+    "allow-backend-snapshot",
+    "allow-backend-command",
+    "allow-backend-export",
+    "allow-backend-import",
+    "allow-business-probe-transfer",
+    "allow-business-probe-write-lock",
+    "allow-business-probe-failed-pause",
+    "allow-business-probe-finish",
+    "core:window:allow-start-dragging",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}
