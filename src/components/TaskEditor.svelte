@@ -128,13 +128,11 @@
   }
 </script>
 
-<dialog bind:this={dialog} data-requested-open={open} class="task-editor" aria-labelledby="task-editor-title" aria-describedby="task-editor-description" oncancel={cancel}>
+<dialog bind:this={dialog} data-requested-open={open} class="task-editor" aria-labelledby="task-editor-title" oncancel={cancel}>
   <form onsubmit={save} novalidate aria-busy={saving}>
     <header class="editor-header">
       <div>
-        <p class="eyebrow">安排下一段投入</p>
         <h2 id="task-editor-title">{task ? '编辑任务' : '新建任务'}</h2>
-        <p id="task-editor-description" class="muted">设定目标，给专注留一段时间。</p>
       </div>
       <Button variant="ghost" size="icon" type="button" aria-label="关闭任务编辑器" disabled={saving} onclick={onclose}><X size={20} strokeWidth={1.7} /></Button>
     </header>
@@ -192,24 +190,22 @@
 
       <div class="field-group">
         <label class="field-label" for="task-note">备注 <span class="optional">可选</span></label>
-        <textarea class="field" id="task-note" bind:value={note} rows="3" placeholder="留一句提醒，方便下次接着做。"></textarea>
+        <textarea class="field" id="task-note" bind:value={note} rows="3"></textarea>
       </div>
     </div>
     {#if errors.save}<p class="field-error save-error" role="alert">{errors.save}</p>{/if}
     <footer class="editor-footer">
-      <span class="footer-note">完成标记与计时分别控制</span>
       <div class="footer-actions"><Button type="button" variant="secondary" disabled={saving} onclick={onclose}>取消</Button><Button type="submit" variant="primary" disabled={saving}>{saving ? '正在保存…' : task ? '保存修改' : '创建任务'}</Button></div>
     </footer>
   </form>
 </dialog>
 
 <style>
-  .task-editor { width: min(640px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--rule); border-radius: var(--radius-panel); background: var(--paper); color: var(--ink); box-shadow: 0 16px 64px color-mix(in srgb, var(--ink) 16%, transparent); }
-  .task-editor::backdrop { background: color-mix(in srgb, var(--ink) 30%, transparent); }
+  .task-editor { width: min(640px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--rule); border-radius: var(--radius-panel); background: var(--paper); color: var(--ink); box-shadow: var(--shadow-float); }
+  .task-editor::backdrop { background: var(--backdrop); }
   form { margin: 0; }
   .editor-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 24px 24px 20px; border-bottom: 1px solid var(--rule); }
   h2 { margin: 4px 0 8px; font-size: 22px; font-weight: 600; letter-spacing: -.02em; }
-  .editor-header .muted { margin: 0; font-size: 13px; }
   .editor-body { display: grid; gap: 24px; padding: 24px; }
   .field-group { display: grid; align-content: start; gap: 8px; min-width: 0; }
   .field-label { display: flex; align-items: baseline; gap: 4px; }
@@ -225,8 +221,7 @@
   .field-error { color: var(--danger); }
   .field[aria-invalid="true"] { border-color: var(--danger); }
   .custom-cycle { max-width: 280px; }
-  .editor-footer { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px; border-top: 1px solid var(--rule); background: var(--panel); }
-  .footer-note { color: var(--ink-muted); font-size: 12px; }
+  .editor-footer { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: flex-end; gap: 16px; padding: 20px 24px; border-top: 1px solid var(--rule); background: var(--panel); }
   .footer-actions { display: flex; gap: 8px; }
   @media (max-width: 560px) { .editor-header, .editor-body { padding: 20px; } .editor-footer { flex-wrap: wrap; padding: 16px 20px; } .footer-actions { margin-left: auto; } }
 </style>

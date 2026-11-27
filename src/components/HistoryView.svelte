@@ -125,7 +125,7 @@
 
 <section class="history-view" aria-labelledby="history-title">
   <header class="view-header">
-    <div><p class="eyebrow">每一段投入都有记录</p><h1 id="history-title">历史记录</h1><p class="muted">按{timeZoneLabel(resolveTimeZone(timeZone))}查看与补记。</p></div>
+    <div><h1 id="history-title">历史记录</h1><p class="muted">按{timeZoneLabel(resolveTimeZone(timeZone))}查看与补记。</p></div>
     <Button variant="primary" onclick={() => openEditor()} disabled={!tasks.length}><Plus size={18} strokeWidth={1.7} />补记时间</Button>
   </header>
 
@@ -177,7 +177,7 @@
 
 <dialog bind:this={dialog} data-requested-open={editorOpen} class="record-editor" aria-labelledby="record-editor-title" oncancel={cancelEditor}>
   <form onsubmit={saveRecord} novalidate aria-busy={saving}>
-    <header class="editor-header"><div><p class="eyebrow">把遗漏的时间记下来</p><h2 id="record-editor-title">{editingId ? '编辑记录' : '补记时间'}</h2></div><Button type="button" variant="ghost" size="icon" aria-label="关闭记录编辑器" disabled={saving} onclick={closeEditor}><X size={20} strokeWidth={1.7} /></Button></header>
+    <header class="editor-header"><div><h2 id="record-editor-title">{editingId ? '编辑记录' : '补记时间'}</h2></div><Button type="button" variant="ghost" size="icon" aria-label="关闭记录编辑器" disabled={saving} onclick={closeEditor}><X size={20} strokeWidth={1.7} /></Button></header>
     <div class="editor-fields" inert={saving}>
       {#if errors.save}<p class="field-error" role="alert">{errors.save}</p>{/if}
       <div class="field-group"><label class="field-label" for="record-task">所属任务</label><select class="field" id="record-task" bind:value={manualTaskId} required aria-invalid={!!errors.taskId} aria-describedby={errors.taskId ? 'record-task-error' : undefined}><option value="" disabled>请选择任务</option>{#if manualTaskId && !tasks.some((task) => task.id === manualTaskId)}<option value={manualTaskId} disabled>已移除的任务，请重新选择</option>{/if}{#each tasks as task}<option value={task.id}>{task.title}</option>{/each}</select>{#if errors.taskId}<p class="field-error" id="record-task-error">{errors.taskId}</p>{/if}</div>
@@ -230,8 +230,8 @@
   .empty-symbol { display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; color: var(--sage); background: var(--sage-soft); border-radius: var(--radius-panel); }
   .history-empty h2 { margin: 20px 0 8px; font-size: 18px; font-weight: 500; }
   .history-empty p { color: var(--ink-muted); margin: 0 0 24px; font-size: 14px; }
-  .record-editor { width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--rule); border-radius: var(--radius-panel); background: var(--paper); color: var(--ink); box-shadow: 0 16px 64px color-mix(in srgb, var(--ink) 16%, transparent); }
-  .record-editor::backdrop { background: color-mix(in srgb, var(--ink) 30%, transparent); }
+  .record-editor { width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--rule); border-radius: var(--radius-panel); background: var(--paper); color: var(--ink); box-shadow: var(--shadow-float); }
+  .record-editor::backdrop { background: var(--backdrop); }
   .editor-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 24px; border-bottom: 1px solid var(--rule); }
   .editor-header h2 { margin: 4px 0 0; font-size: 22px; font-weight: 600; }
   .editor-fields { display: grid; gap: 20px; padding: 24px; }

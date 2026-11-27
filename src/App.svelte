@@ -1,6 +1,6 @@
-<!-- Intent: return to work without rebuilding the task page on every switch; Hierarchy: the established task clock; Palette/Depth/Surfaces/Typography/Spacing: inherit the confirmed paper, graphite and sage system without changing its layout. -->
+<!-- 保留主界面与草稿，单窗口切换小窗；外观只更新共享变量，不重建业务组件。 -->
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import TimerPreview from './TimerPreview.svelte';
   import { preferences, businessStatus, retryBusiness } from './lib/preview-store';
@@ -8,6 +8,10 @@
   import type { NativeWindowMode } from './lib/native';
   import { captureFocus, restoreFocus } from './lib/main-view-session';
   import { isResourceProbe } from './lib/resource-probe';
+  import { initializeAppearance } from './lib/appearance';
+
+  const stopAppearance = initializeAppearance();
+  onDestroy(stopAppearance);
 
   const initialMode: NativeWindowMode = isResourceProbe(window.__DAILY_TIMER_RESOURCE_PROBE__, isTauri())
     && window.__DAILY_TIMER_MINIMAL_PROBE__ === true ? 'timer' : 'main';

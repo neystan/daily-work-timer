@@ -133,7 +133,7 @@
     background: var(--paper);
     border: 1px solid var(--rule);
     border-radius: 16px;
-    box-shadow: 0 4px 16px color-mix(in srgb, var(--ink) 8%, transparent);
+    box-shadow: var(--shadow-float);
   }
 
   .widget-header {

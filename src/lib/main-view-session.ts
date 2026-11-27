@@ -8,7 +8,9 @@ interface FocusSession {
 }
 
 export interface MainViewSession {
-  screen: 'tasks' | 'history' | 'settings';
+  screen: 'focus' | 'history' | 'settings';
+  sidebarOpen?: boolean;
+  sidebarScroll?: number;
   filter: 'all' | 'pending' | 'completed';
   editingTaskId: string | null;
   editorOpen: boolean;

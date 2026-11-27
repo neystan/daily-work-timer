@@ -3,6 +3,7 @@ dist/
 .DS_Store
 *.local
 artifacts/
+.impeccable/review/
 .tools/
 src-tauri/target/
 src-tauri/gen/schemas/

@@ -5,7 +5,7 @@
   import { SURFACE_ELAPSED } from '../lib/display-clock';
   import { preview, previewElapsed, nativeBusinessMode, businessMetadata, preferences } from '../lib/preview-store';
   import { projectNativeToday } from '../lib/native-business';
-  import { formatDuration } from '../lib/preview-model';
+  import { formatClock } from '../lib/preview-model';
   import { calendarDay } from '../lib/calendar-clock';
   import { historyRows, allocationElapsed } from '../lib/history-projection';
   const surfaceElapsed = getContext<Readable<number> | undefined>(SURFACE_ELAPSED) ?? previewElapsed;
@@ -24,4 +24,4 @@
   const previewExtra = $derived(allocationElapsed($calendarDay.date, $businessMetadata.updatedAt, extraSeconds, $preferences.timeZone));
 </script>
 
-{formatDuration(nativeBusinessMode ? nativeSeconds : seconds + previewExtra)}
+{formatClock(nativeBusinessMode ? nativeSeconds : seconds + previewExtra)}

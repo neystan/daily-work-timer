@@ -21,6 +21,8 @@ Windows 11 x64个人任务计时器，使用Tauri 2、Svelte 5、TypeScript和Ru
 
 最新源码已增加应用时区设置、任务栏最小化恢复、全小窗非按钮区域拖动，以及B圆润提示音重复三遍；75项Node和37项Rust测试通过，开发模式窗口与真实通信脚本通过。用户要求先不继续构建Release，本轮未替换下述0.1.0交付文件。详情见`docs/development/2026-11-26-usability-timezone-result.md`。
 
+2026-11-27源码界面已改为居中机械翻页计时，全部任务集中在可收起的左侧栏，不再设置独立任务页。设置增加浅色／深色并在本地记住选择；历史、任务编辑与小窗继承同一主题。83项Node测试、类型检查、前端构建及11组隔离浏览器检查通过；本次未重新编译桌面Release或替换安装包，详见`docs/development/2026-11-27-focus-interface-result.md`。
+
 ## 程序与安装包
 
 本机交付目录：`F:\DevTools\DailyTimer\releases\0.1.0\`。
@@ -84,7 +86,7 @@ npm run desktop:test-business
 
 ## 验证记录
 
-- 最新源码Svelte/TypeScript检查0错误0警告，Node行为测试75项、Rust测试37项通过；0.1.0原交付构建的历史记录见开发报告。
+- 最新源码Svelte/TypeScript检查0错误0警告，Node行为测试83项通过；Rust测试37项是前一轮已完成结果，本次未改Rust或重复运行。0.1.0原交付构建的历史记录见开发报告。
 - 独立真实Tauri通信测试通过：创建、开始/暂停/续记、完成不暂停、历史、运行中导出、重复导入、关闭保存和重开暂停。
 - 补充验证：3次独立业务进程强制终止后恢复暂停，计时损失上界最多1.05秒；4任务/5记录复杂迁移25项通过；真实IPC写冲突报错与重试通过。
 - 没有使用Computer Use、模拟鼠标键盘或用户真实数据库；构建安装包但未替用户运行安装器。
@@ -95,5 +97,5 @@ npm run desktop:test-business
 ## 项目资料
 
 - `docs/PRD.md`：已确认需求，v1.3补充任务栏最小化、拖动范围、已选提示音与应用时区。
-- `.interface-design/system.md`：纸白、石墨、苔绿的界面规范。
+- `DESIGN.md`：当前中性浅深主题、居中计时与左侧任务栏规范；早期资料仅作历史参考。
 - `docs/development/progress.md`：当前进度与剩余检查。

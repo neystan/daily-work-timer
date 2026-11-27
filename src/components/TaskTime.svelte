@@ -1,10 +1,10 @@
-<!-- Intent: read invested time within the task ledger; Hierarchy: compact minutes then target; Palette/Depth/Surfaces: existing ledger tokens; Typography: stable tabular task figures; Spacing: existing 4px grid and task-time footprint. -->
 <script lang="ts">
   import { getContext } from 'svelte';
   import type { Readable } from 'svelte/store';
   import { SURFACE_ELAPSED } from '../lib/display-clock';
   import { preview, previewElapsed } from '../lib/preview-store';
   import { taskElapsedSeconds } from '../lib/preview-display';
+  import { formatClock } from '../lib/preview-model';
   import type { Task } from '../lib/types';
 
   let { task }: { task: Task } = $props();
@@ -19,7 +19,11 @@
   const elapsedSeconds = $derived(taskElapsedSeconds(task, $preview, extraSeconds));
 </script>
 
-<div class="task-time" class:task-overtime={elapsedSeconds > task.targetMinutes * 60}>
-  <span class="task-time-value">{Math.floor(elapsedSeconds / 60)}<span> / {task.targetMinutes} 分</span></span>
-  <span class="task-track" aria-hidden="true"><i style:width={`${Math.min(100, elapsedSeconds / (task.targetMinutes * 60) * 100)}%`}></i></span>
-</div>
+<span class="task-time-text" class:task-overtime={elapsedSeconds > task.targetMinutes * 60} aria-label={`已用 ${formatClock(elapsedSeconds)}，目标 ${formatClock(task.targetMinutes * 60)}`}>
+  {formatClock(elapsedSeconds)} / {formatClock(task.targetMinutes * 60)}
+</span>
+
+<style>
+  .task-time-text { display: block; color: var(--ink-secondary); font: 14px/1.5 var(--font-clock); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .task-overtime { color: var(--warning); }
+</style>
