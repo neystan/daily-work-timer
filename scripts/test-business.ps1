@@ -2,19 +2,16 @@
 <# Disposable real-Tauri IPC verification. No Computer Use, synthetic input, or user database. #>
 [CmdletBinding()]
 param(
-  [string]$ProbeExecutable = 'F:\DevTools\cargo-targets\daily-work-timer\release\business-probe.exe',
-  [string]$OutputDirectory
+  [string]$ProbeExecutable,
+  [string]$OutputDirectory,
+  [string]$TestRoot
 )
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
-$probePath = [System.IO.Path]::GetFullPath($ProbeExecutable)
-if (-not(Test-Path -LiteralPath $probePath -PathType Leaf) -or [System.IO.Path]::GetFileName($probePath) -ne 'business-probe.exe') { throw 'Build the dedicated business-probe.exe first.' }
-if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
-  $runName = '{0}-{1}' -f (Get-Date).ToString('yyyyMMdd-HHmmss'), ([guid]::NewGuid().ToString('N').Substring(0,8))
-  $OutputDirectory = Join-Path 'F:\DevTools\BusinessTests\DailyTimer' $runName
-}
-$outputPath = [System.IO.Path]::GetFullPath($OutputDirectory)
-if (Test-Path -LiteralPath $outputPath) { throw 'The disposable output directory must not already exist.' }
+. (Join-Path $PSScriptRoot 'test-paths.ps1')
+$projectDirectory = Split-Path -Parent $PSScriptRoot
+$probePath = Resolve-TimerProbeExecutable $ProbeExecutable 'business-probe.exe' $projectDirectory
+$outputPath = Resolve-TimerTestOutputDirectory $OutputDirectory $TestRoot $projectDirectory 'business'
 [void][System.IO.Directory]::CreateDirectory((Split-Path -Parent $outputPath))
 $existingApps = @(Get-CimInstance Win32_Process -Filter "Name='daily-work-timer.exe' OR Name='native-desktop.exe' OR Name='每日工作计时器.exe'" -Property ProcessId,CreationDate,ExecutablePath)
 $process = $null

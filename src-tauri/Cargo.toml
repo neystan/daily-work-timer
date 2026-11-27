@@ -3,6 +3,7 @@ name = "daily-work-timer"
 version = "0.1.0"
 description = "Desktop resource feasibility shell for the daily work timer"
 edition = "2021"
+rust-version = "1.100.0"
 default-run = "daily-work-timer"
 
 [features]

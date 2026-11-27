@@ -1,12 +1,13 @@
 ﻿#requires -Version 5.1
 <# Isolated native window regression only, without mouse/keyboard input or a resource acceptance gate. #>
 [CmdletBinding()]
-param([string]$ProbeExecutable = 'F:\DevTools\cargo-targets\daily-work-timer\release\resource-probe.exe')
+param([string]$ProbeExecutable, [string]$OutputDirectory, [string]$TestRoot)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
-$sourcePath = [IO.Path]::GetFullPath($ProbeExecutable)
-if (-not(Test-Path -LiteralPath $sourcePath -PathType Leaf) -or [IO.Path]::GetFileName($sourcePath) -ne 'resource-probe.exe') { throw 'Build resource-probe.exe before running this test.' }
-$outputPath = Join-Path 'F:\DevTools\BusinessTests\DailyTimer' ('window-' + (Get-Date).ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+. (Join-Path $PSScriptRoot 'test-paths.ps1')
+$projectDirectory = Split-Path -Parent $PSScriptRoot
+$sourcePath = Resolve-TimerProbeExecutable $ProbeExecutable 'resource-probe.exe' $projectDirectory
+$outputPath = Resolve-TimerTestOutputDirectory $OutputDirectory $TestRoot $projectDirectory 'window'
 [void][IO.Directory]::CreateDirectory((Join-Path $outputPath 'bin'))
 $probePath = Join-Path $outputPath 'bin\resource-probe.exe'
 Copy-Item -LiteralPath $sourcePath -Destination $probePath

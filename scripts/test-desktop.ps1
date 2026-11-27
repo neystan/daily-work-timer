@@ -2,31 +2,20 @@
 <# Runs the isolated, release-mode application probe without desktop input automation. #>
 [CmdletBinding()]
 param(
-    [string]$ProbeExecutable = 'F:\DevTools\cargo-targets\daily-work-timer\release\resource-probe.exe',
+    [string]$ProbeExecutable,
     [ValidateRange(1, 28800)][double]$DurationSeconds = 60,
     [ValidateRange(0, 3600)][double]$WarmupSeconds = 10,
     [string]$OutputDirectory,
-    [switch]$Minimal
+    [switch]$Minimal,
+    [string]$TestRoot
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'test-paths.ps1')
 $projectDirectory = Split-Path -Parent $PSScriptRoot
-$probePath = [System.IO.Path]::GetFullPath($ProbeExecutable)
-if (-not (Test-Path -LiteralPath $probePath -PathType Leaf)) {
-    throw 'Build the release resource-probe binary first; see docs/development/programmatic-testing.md.'
-}
-if ([System.IO.Path]::GetFileName($probePath) -ne 'resource-probe.exe') {
-    throw 'This runner only starts the dedicated resource-probe.exe test binary.'
-}
-if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
-    $runName = '{0}-{1}' -f (Get-Date).ToString('yyyyMMdd-HHmmss'), ([guid]::NewGuid().ToString('N').Substring(0, 8))
-    $OutputDirectory = Join-Path 'F:\DevTools\ResourceTests\DailyTimer' $runName
-}
-$outputPath = [System.IO.Path]::GetFullPath($OutputDirectory)
-if ((Test-Path -LiteralPath $outputPath) -and @(Get-ChildItem -LiteralPath $outputPath -Force).Count -gt 0) {
-    throw 'Refusing to reuse a nonempty test directory. No files were changed.'
-}
+$probePath = Resolve-TimerProbeExecutable $ProbeExecutable 'resource-probe.exe' $projectDirectory
+$outputPath = Resolve-TimerTestOutputDirectory $OutputDirectory $TestRoot $projectDirectory 'resources'
 [void][System.IO.Directory]::CreateDirectory($outputPath)
 $smokePath = Join-Path $outputPath 'native-smoke.json'
 $readyPath = Join-Path $outputPath 'probe-ready.json'

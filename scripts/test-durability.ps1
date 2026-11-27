@@ -2,22 +2,18 @@
 <# Real process termination and independent-file transfer; never accesses the ordinary data directory. #>
 [CmdletBinding()]
 param(
-  [string]$ProbeExecutable = 'F:\DevTools\cargo-targets\daily-work-timer\release\durability-probe.exe',
+  [string]$ProbeExecutable,
   [string]$OutputDirectory,
-  [double[]]$KillOffsetsSeconds = @(12.15, 13.05, 14.65)
+  [double[]]$KillOffsetsSeconds = @(12.15, 13.05, 14.65),
+  [string]$TestRoot
 )
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
-$sourcePath = [IO.Path]::GetFullPath($ProbeExecutable)
-if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf) -or [IO.Path]::GetFileName($sourcePath) -ne 'durability-probe.exe') { throw 'Build the internal durability-probe.exe first.' }
+. (Join-Path $PSScriptRoot 'test-paths.ps1')
+$projectDirectory = Split-Path -Parent $PSScriptRoot
+$sourcePath = Resolve-TimerProbeExecutable $ProbeExecutable 'durability-probe.exe' $projectDirectory
 if ($KillOffsetsSeconds.Count -lt 2 -or @($KillOffsetsSeconds | Where-Object { $_ -lt 10 -or $_ -gt 20 }).Count -gt 0) { throw 'Use at least two offsets between 10 and 20 seconds.' }
-$testRoot = [IO.Path]::GetFullPath('F:\DevTools\BusinessTests\DailyTimer')
-if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
-  $OutputDirectory = Join-Path $testRoot ('durability-{0}-{1}' -f (Get-Date).ToString('yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N').Substring(0,8))
-}
-$outputPath = [IO.Path]::GetFullPath($OutputDirectory)
-if (-not $outputPath.StartsWith($testRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Output must be a new child of the dedicated F: test directory.' }
-if (Test-Path -LiteralPath $outputPath) { throw 'Output directory must not already exist.' }
+$outputPath = Resolve-TimerTestOutputDirectory $OutputDirectory $TestRoot $projectDirectory 'durability' -RequireTestRootChild
 [void][IO.Directory]::CreateDirectory((Join-Path $outputPath 'bin'))
 $probePath = Join-Path $outputPath 'bin\durability-probe.exe'
 Copy-Item -LiteralPath $sourcePath -Destination $probePath
