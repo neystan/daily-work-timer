@@ -1,12 +1,13 @@
 <script lang="ts">
   import { getContext } from 'svelte';
   import type { Readable } from 'svelte/store';
-  import { Pause, Play } from '@lucide/svelte';
+  import { Check, Pause, Play } from '@lucide/svelte';
   import { SURFACE_ELAPSED } from '../lib/display-clock';
   import { preview, previewElapsed, businessPending } from '../lib/preview-store';
   import { businessError } from '../lib/native-business';
   import { taskElapsedSeconds } from '../lib/preview-display';
   import { formatClock, formatDuration } from '../lib/preview-model';
+  import { timerRingProgress } from '../lib/timer-ring';
   import type { Task } from '../lib/types';
   import FlipClock from './FlipClock.svelte';
 
@@ -15,9 +16,9 @@
   const runningHere = $derived($preview.activeTaskId === task.id && $preview.isRunning);
   const elapsedSeconds = $derived(taskElapsedSeconds(task, $preview, $surfaceElapsed));
   const remaining = $derived(task.targetMinutes * 60 - elapsedSeconds);
-  const progress = $derived(Math.min(100, elapsedSeconds / Math.max(1, task.targetMinutes * 60) * 100));
+  const progress = $derived(timerRingProgress(elapsedSeconds, task.targetMinutes * 60) * 100);
   const availability = $derived(task.availability === 'expired' ? '已过有效期' : task.availability === 'scheduled' ? '未到开始时间' : '');
-  const pausedStatus = $derived(elapsedSeconds === 0 && $preview.activeTaskId !== task.id ? '未开始' : '已暂停');
+  const pausedStatus = $derived(task.completed ? '已完成 · 已暂停' : elapsedSeconds === 0 && $preview.activeTaskId !== task.id ? '未开始' : '已暂停');
   let primaryButton: HTMLButtonElement;
   let localPending = $state(false);
   let error = $state('');
@@ -41,10 +42,9 @@
     if (succeeded && !wasRunning && state.isRunning && state.activeTaskId === id) onstarted?.();
   }
 
-  // 完成标记独立于计时，等待业务结果后再显示最终勾选状态。
-  function toggleCompleted(event: Event): void {
-    (event.currentTarget as HTMLInputElement).checked = task.completed;
-    void act(() => preview.complete(task.id));
+  // 完成操作由业务层原子补足本周期目标、暂停并保存完成标记。
+  function finishTimer(): void {
+    void act(() => preview.finish(task.id));
   }
 
   // 侧栏收起或任务切换后，将键盘焦点送回主要计时操作。
@@ -54,6 +54,12 @@
 </script>
 
 <section class="focus-timer" class:is-overtime={remaining < 0} aria-label="当前任务计时">
+  <div class="focus-timer-face">
+  <svg class="focus-timer-ring" viewBox="0 0 100 100" aria-hidden="true">
+    <circle class="focus-timer-ring-track" cx="50" cy="50" r="48.5" />
+    <circle class="focus-timer-ring-value" cx="50" cy="50" r="48.5" pathLength="100" stroke-dasharray={`${progress} 100`} opacity={progress === 0 ? 0 : 1} />
+  </svg>
+  <div class="focus-timer-face-content">
   <div class="focus-timer-context">
     <h2 class="focus-timer-title" title={task.title}>{task.title}</h2>
     {#if task.note}<p class="focus-timer-note" title={task.note}>{task.note}</p>{/if}
@@ -80,34 +86,38 @@
     >
       {#if runningHere}<Pause size={18} />暂停{:else}<Play size={18} />{$preview.activeTaskId === task.id ? '继续' : '开始'}{/if}
     </button>
-    <label class="focus-timer-complete" title={task.completed ? '取消完成标记，计时状态保持不变' : '标记完成，计时状态保持不变'}>
-      <input type="checkbox" checked={task.completed} disabled={pending} onchange={toggleCompleted} />
-      <span>{task.completed ? '已完成' : '完成'}</span>
-    </label>
+    <button type="button" class="focus-timer-complete" onclick={finishTimer} disabled={pending || task.availability !== 'active'} aria-busy={pending} title="补足目标时间并暂停，补时计入累计">
+      <Check size={18} /><span>完成</span>
+    </button>
   </div>
 
   <div class="focus-timer-progress" aria-label={`已投入${formatDuration(elapsedSeconds)}，目标${task.targetMinutes}分钟`}>
-    <div class="focus-timer-track"><span style:width={`${progress}%`}></span></div>
     <div class="focus-timer-progress-values"><span>已投入 <b>{formatClock(elapsedSeconds)}</b></span><span>目标 {task.targetMinutes} 分钟</span></div>
+  </div>
+  </div>
   </div>
   {#if error}<p class="focus-timer-error" role="alert">{error}</p>{/if}
 </section>
 
 <style>
   .focus-timer {
-    container-type: inline-size;
+    container-type: size;
+    position: relative;
     flex: 1;
     width: 100%;
     min-width: 0;
     min-height: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 24px;
+    display: grid;
+    place-items: center;
     color: var(--ink);
   }
-  .focus-timer-context { width: 100%; max-width: 640px; text-align: center; }
+  .focus-timer-face { position: relative; width: min(100cqw, 100cqh); aspect-ratio: 1; }
+  .focus-timer-ring { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+  .focus-timer-ring circle { fill: none; stroke-width: .7; }
+  .focus-timer-ring-track { stroke: var(--rule); }
+  .focus-timer-ring-value { stroke: var(--sage); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; }
+  .focus-timer-face-content { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(12px, 3cqmin, 26px); }
+  .focus-timer-context { width: 65%; min-width: 0; text-align: center; }
   .focus-timer-title {
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -115,7 +125,7 @@
     line-clamp: 2;
     overflow: hidden;
     overflow-wrap: anywhere;
-    font-size: 24px;
+    font-size: clamp(18px, 4.3cqmin, 32px);
     line-height: 1.4;
     letter-spacing: -.02em;
   }
@@ -129,15 +139,15 @@
   .focus-timer-status { display: flex; justify-content: center; align-items: center; gap: 7px; margin-top: 8px; color: var(--ink-secondary); }
   .focus-timer-status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .focus-timer-status.is-running { color: var(--sage); }
-  .focus-timer-clock-stage { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+  .focus-timer-clock-stage { --focus-clock-width: min(88cqw, 88cqh); display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; min-width: 0; }
   .focus-timer-caption { color: var(--ink-secondary); }
-  .focus-timer-controls { display: flex; align-items: center; justify-content: center; gap: 24px; flex-shrink: 0; }
-  .focus-timer-toggle {
+  .focus-timer-controls { display: flex; align-items: center; justify-content: center; gap: 12px; flex-shrink: 0; }
+  .focus-timer-controls button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 8px;
-    min-width: 120px;
+    min-width: 112px;
     min-height: 44px;
     padding: 10px 20px;
     border-radius: var(--radius-control);
@@ -147,35 +157,24 @@
     line-height: 24px;
     transition: background 120ms ease-out;
   }
-  .focus-timer-toggle:hover:not(:disabled) { background: var(--sage-strong); }
-  .focus-timer-toggle:active:not(:disabled) { transform: translateY(1px); }
-  .focus-timer-toggle:disabled { opacity: .5; }
-  .focus-timer-complete { display: inline-flex; gap: 8px; min-height: 44px; align-items: center; color: var(--ink-secondary); cursor: pointer; }
-  .focus-timer-complete input { width: 17px; height: 17px; margin: 0; cursor: pointer; accent-color: var(--sage); }
-  .focus-timer-complete:has(input:disabled) { cursor: default; opacity: .5; }
-  .focus-timer-complete input:disabled { cursor: default; }
-  .focus-timer-progress { width: min(100%, 480px); flex-shrink: 0; }
-  .focus-timer-track { height: 3px; border-radius: 2px; background: var(--rule); overflow: hidden; }
-  .focus-timer-track span { display: block; height: 100%; background: var(--sage); }
-  .focus-timer-progress-values { margin-top: 8px; display: flex; justify-content: space-between; gap: 12px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
+  .focus-timer-controls button:hover:not(:disabled) { background: var(--sage-strong); }
+  .focus-timer-controls button:active:not(:disabled) { transform: translateY(1px); }
+  .focus-timer-controls button:disabled { opacity: .5; }
+  .focus-timer-progress { width: 70%; flex-shrink: 0; }
+  .focus-timer-progress-values { display: flex; justify-content: center; gap: 24px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .focus-timer-progress-values b { color: var(--ink); font-weight: 500; }
-  .focus-timer-error { width: min(100%, 480px); color: var(--danger); overflow-wrap: anywhere; }
-  .is-overtime .focus-timer-caption { color: var(--ochre); }
-  .is-overtime .focus-timer-clock-stage { --flip-ink: var(--ochre); }
-  .is-overtime .focus-timer-track span { background: var(--ochre); }
-  @media (max-height: 760px) {
-    .focus-timer { gap: 16px; }
-    .focus-timer-title { font-size: 22px; }
-  }
-  @media (max-height: 680px) {
-    .focus-timer { gap: 12px; }
-    .focus-timer-clock-stage { gap: 6px; }
-    .focus-timer-status { margin-top: 6px; }
-  }
-  @container (max-width: 360px) {
-    .focus-timer-progress-values { flex-wrap: wrap; gap: 4px 12px; }
+  .focus-timer-error { position: absolute; bottom: 0; width: min(100%, 480px); padding: 8px; color: var(--danger); background: var(--page); text-align: center; overflow-wrap: anywhere; }
+  .is-overtime .focus-timer-caption { color: var(--overtime, #c49b78); }
+  .is-overtime .focus-timer-ring-value { stroke: var(--overtime, #c49b78); }
+  @container (max-width: 440px) {
+    .focus-timer-face-content { gap: 6px; }
+    .focus-timer-title { -webkit-line-clamp: 1; line-clamp: 1; }
+    .focus-timer-note, .focus-timer-status { margin-top: 4px; }
+    .focus-timer-clock-stage { --focus-clock-width: min(76cqw, 76cqh); gap: 4px; }
+    .focus-timer-progress { width: 78%; }
+    .focus-timer-progress-values { gap: 12px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .focus-timer-toggle { transition: none; }
+    .focus-timer-controls button { transition: none; }
   }
 </style>

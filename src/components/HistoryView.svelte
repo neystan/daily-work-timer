@@ -155,7 +155,7 @@
                 {@const record = row.record}
                 <tr>
                   <td class="timestamp"><time datetime={row.displayStartedAt}>{mode === 'date' ? zonedDateTime(row.displayStartedAt, timeZone).slice(11, 16) : `${zonedDateTime(row.displayStartedAt, timeZone).slice(5, 10)} ${zonedDateTime(row.displayStartedAt, timeZone).slice(11, 16)}`}</time></td>
-                  <td><span class="record-task">{taskTitle(record.taskId)}</span><span class="record-source">{record.source === 'manual' ? '手动补记' : '计时记录'}</span></td>
+                  <td><span class="record-task">{taskTitle(record.taskId)}</span><span class="record-source">{record.source === 'completion' ? '完成补时' : record.source === 'manual' ? '手动补记' : '计时记录'}</span></td>
                   <td class="duration-column"><span class="record-duration">{#if record.id === blockedRecordId}<RunningDuration seconds={row.displaySeconds} date={row.groupDate} />{:else}{formatDuration(row.displaySeconds)}{/if}</span></td>
                   <td class="actions-column"><div class="row-actions"><Button variant="ghost" size="icon" aria-label={`编辑${taskTitle(record.taskId)}的记录`} disabled={record.id === blockedRecordId} title={record.id === blockedRecordId ? '请先暂停，再编辑当前记录' : '编辑记录'} onclick={() => openEditor(record)}><Pencil size={16} strokeWidth={1.7} /></Button><Button variant="ghost" size="icon" aria-label={`删除${taskTitle(record.taskId)}的记录`} disabled={record.id === blockedRecordId} title={record.id === blockedRecordId ? '请先暂停，再删除当前记录' : '删除记录'} onclick={() => ondelete(record.id)}><Trash2 size={16} strokeWidth={1.7} /></Button></div></td>
                 </tr>

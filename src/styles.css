@@ -26,6 +26,7 @@
     --selected: #edf3ff;
     --selected-border: #bdcff5;
     --warning: #946000;
+    --overtime: #986b48;
     --warning-soft: #fff4db;
     --danger: #ba303b;
     --danger-soft: #fff0f1;
@@ -84,6 +85,7 @@
     --subtle: #23262b;
     --hover: #292c33;
     --text: #eff0f3;
+    --overtime: #c69b78;
     --secondary: #a5aab5;
     --border: #35383f;
     --accent: #92b6ff;

@@ -107,7 +107,7 @@
   });
 </script>
 
-<svelte:head><title>每日 · 工作计时器</title></svelte:head>
+<svelte:head><title>时迹</title></svelte:head>
 
 <div bind:this={mainSurface} hidden={windowMode === 'timer'} inert={windowMode === 'timer'}>
   {#if MainView && loaded}

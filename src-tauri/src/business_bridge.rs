@@ -426,7 +426,7 @@ pub(crate) async fn backend_export(app: AppHandle) -> Result<Option<String>, Str
         let Some(file) = app
             .dialog()
             .file()
-            .set_file_name("每日计时器.sqlite3")
+            .set_file_name("时迹.sqlite3")
             .add_filter("计时器数据", &["sqlite3", "db"])
             .blocking_save_file()
         else {

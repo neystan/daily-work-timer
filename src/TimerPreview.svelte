@@ -37,7 +37,7 @@
   }
 </script>
 
-<svelte:head><title>每日 · 悬浮计时窗</title></svelte:head>
+<svelte:head><title>时迹 · 悬浮计时窗</title></svelte:head>
 <main class="widget-stage" data-tauri-drag-region><TimerWidget {task} {elapsedSeconds} {pending} isRunning={$preview.isRunning} pinned={$preferences.pinned} ontoggle={toggle} onpin={updatePin} onopen={openMain} />{#if windowError}<span class="window-error" role="status" data-tauri-drag-region="deep">{windowError}</span>{/if}</main>
 
 <style>

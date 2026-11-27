@@ -11,6 +11,21 @@ const record: StudyRecord = {
   ],
 };
 
+// 补时在点击时刻整笔入账，午夜附近也不拆分到未来日期。
+test('completion credits belong wholly to the click day in the selected time zone', () => {
+  const credit: StudyRecord = {
+    id: 'credit', taskId: 'task', source: 'completion',
+    startedAt: '2026-11-27T04:55:00Z', durationSeconds: 3000,
+  };
+  const options = { mode: 'date' as const, selectedDate: '', selectedTask: '' };
+  const eastern = historyRows([credit], options, 'America/New_York');
+  assert.deepEqual(eastern.map((row) => [row.groupDate, row.displaySeconds]), [['2026-11-26', 3000]]);
+  assert.deepEqual(historyDates([credit], 'America/New_York'), ['2026-11-26']);
+  const utc = historyRows([credit], options, 'UTC');
+  assert.deepEqual(utc.map((row) => [row.groupDate, row.displaySeconds]), [['2026-11-27', 3000]]);
+  assert.equal(eastern[0].record, credit);
+});
+
 test('date history shows actual allocated days without charging the pause to either day', () => {
   const rows = historyRows([record], { mode: 'date', selectedDate: '', selectedTask: '' });
   assert.deepEqual(historyDates([record]), ['2026-11-26', '2026-11-25']);

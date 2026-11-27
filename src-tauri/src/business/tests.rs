@@ -112,6 +112,270 @@ fn empty_database_resume_switch_and_recover_without_offline_time() {
     );
 }
 
+// 用真实业务命令完成任务，避免测试绕过事务与快照投影。
+fn finish(b: &mut Backend, id: &str) -> Snapshot {
+    b.command(Action::Finish { id: id.into() }, true).unwrap()
+}
+
+// 完成按整个周期补足，重复完成不重复入账，恢复后继续累计超时。
+#[test]
+fn finish_credits_only_the_period_shortfall_and_can_resume() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("finish.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-26T12:00:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let id = add(&mut b, "完成补时", Cycle::Daily);
+    b.command(
+        Action::SaveRecord {
+            id: None,
+            draft: ManualRecordDraft {
+                task_id: id.clone(),
+                started_at: "2026-11-26T10:00:00Z".into(),
+                duration_minutes: 20.0,
+            },
+        },
+        true,
+    )
+    .unwrap();
+    let active_record = toggle(&mut b, &id).state.active_record_id.unwrap();
+    b.advance(10 * 60_000 + 375);
+    let s = finish(&mut b, &id);
+    assert!(!s.state.is_running);
+    assert!(s.state.tasks[0].completed);
+    assert_eq!(s.state.tasks[0].elapsed_seconds, 3600.0);
+    assert_eq!(s.today_seconds, 3600.0);
+    let credit = s
+        .state
+        .records
+        .iter()
+        .find(|r| r.source == "completion")
+        .unwrap();
+    assert_eq!(credit.duration_seconds, 1799.625);
+    assert_eq!(credit.started_at, "2026-11-26T12:10:00.375Z");
+    assert_eq!(s.state.records.len(), 3);
+    assert!(!b.take_alarm());
+    let repeated = finish(&mut b, &id);
+    assert_eq!(repeated.state.records.len(), 3);
+    assert_eq!(repeated.today_seconds, 3600.0);
+    b.command(Action::Complete { id: id.clone() }, true)
+        .unwrap();
+    assert_eq!(b.snapshot(true).unwrap().today_seconds, 3600.0);
+    let resumed = toggle(&mut b, &id);
+    assert_eq!(
+        resumed.state.active_record_id.as_deref(),
+        Some(active_record.as_str())
+    );
+    b.advance(5 * 60_000);
+    let overtime = finish(&mut b, &id);
+    assert_eq!(overtime.state.tasks[0].elapsed_seconds, 3900.0);
+    assert_eq!(overtime.state.records.len(), 3);
+    assert!(!b.take_alarm());
+}
+
+// 已超时的任务仅暂停并标记完成，不扣除时间，也不生成零额记录。
+#[test]
+fn finish_preserves_overtime_and_does_not_pause_another_task() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("overtime.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-26T12:00:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let id = add(&mut b, "超时", Cycle::Total);
+    let other = add(&mut b, "继续运行", Cycle::Total);
+    b.command(
+        Action::SaveRecord {
+            id: None,
+            draft: ManualRecordDraft {
+                task_id: id.clone(),
+                started_at: "2026-11-26T10:00:00Z".into(),
+                duration_minutes: 75.0,
+            },
+        },
+        true,
+    )
+    .unwrap();
+    toggle(&mut b, &other);
+    b.advance(5_000);
+    let s = finish(&mut b, &id);
+    assert_eq!(s.state.tasks[0].elapsed_seconds, 4500.0);
+    assert!(s.state.tasks[0].completed);
+    assert!(s.state.is_running);
+    assert_eq!(s.state.active_task_id.as_deref(), Some(other.as_str()));
+    assert!(s.state.records.iter().all(|r| r.source != "completion"));
+}
+
+// 补时全部归点击日；午夜换日与切换时区不会把额度展开成虚构区间。
+#[test]
+fn completion_credit_uses_the_selected_zone_click_day() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("credit-day.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-26T15:55:00Z"));
+    zone(&mut b, "Asia/Shanghai").unwrap();
+    let id = add(&mut b, "深夜", Cycle::Daily);
+    let s = finish(&mut b, &id);
+    assert_eq!(s.today_seconds, 3600.0);
+    assert_eq!(s.state.records[0].allocations.len(), 1);
+    assert_eq!(s.state.records[0].allocations[0].date, "2026-11-26");
+    assert_eq!(s.state.records[0].allocations[0].duration_seconds, 3600.0);
+    b.advance(10 * 60_000);
+    let next_day = b.snapshot(true).unwrap();
+    assert_eq!(next_day.today_seconds, 0.0);
+    assert_eq!(next_day.state.tasks[0].elapsed_seconds, 0.0);
+    assert!(!next_day.state.tasks[0].completed);
+    let utc_day = zone(&mut b, "UTC").unwrap();
+    assert_eq!(utc_day.today_seconds, 3600.0);
+    assert_eq!(utc_day.state.tasks[0].elapsed_seconds, 3600.0);
+    assert_eq!(utc_day.state.records[0].allocations.len(), 1);
+}
+
+// 补时编辑仍保留点额度，删除同步移除任务与每日累计中的额度。
+#[test]
+fn completion_credit_edit_and_delete_keep_point_allocation() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("credit-edit.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-26T23:59:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let id = add(&mut b, "补时调整", Cycle::Daily);
+    let record = finish(&mut b, &id).state.records[0].id.clone();
+    let s = b
+        .command(
+            Action::SaveRecord {
+                id: Some(record.clone()),
+                draft: ManualRecordDraft {
+                    task_id: id,
+                    started_at: "2026-11-26T23:59:00Z".into(),
+                    duration_minutes: 120.0,
+                },
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(s.state.records[0].source, "completion");
+    assert_eq!(s.today_seconds, 7200.0);
+    assert_eq!(s.state.records[0].allocations.len(), 1);
+    assert_eq!(s.state.records[0].allocations[0].duration_seconds, 7200.0);
+    b.advance(2 * 60_000);
+    assert_eq!(b.snapshot(true).unwrap().today_seconds, 0.0);
+    let s = b
+        .command(Action::RemoveRecord { id: record }, true)
+        .unwrap();
+    assert!(s.state.records.is_empty());
+    assert_eq!(s.state.tasks[0].elapsed_seconds, 0.0);
+    validate(&b.conn).unwrap();
+}
+
+// 新格式备份完整携带补时来源和额度，导入保持源文件不变。
+#[test]
+fn completion_credit_export_import_preserves_amount_and_source() {
+    let temp = Temp::new();
+    let mut source = Backend::open(&temp.file("credit-source.sqlite3")).unwrap();
+    source.set_test_time(utc("2026-11-26T23:59:00Z"));
+    zone(&mut source, "UTC").unwrap();
+    let id = add(&mut source, "导出", Cycle::Total);
+    finish(&mut source, &id);
+    let export = temp.file("credit-export.sqlite3");
+    source.export_to(&export).unwrap();
+    let bytes = fs::read(&export).unwrap();
+    let mut receiver = Backend::open(&temp.file("credit-receiver.sqlite3")).unwrap();
+    receiver.set_test_time(utc("2026-11-26T23:59:00Z"));
+    zone(&mut receiver, "UTC").unwrap();
+    let report = receiver.import_from(&export).unwrap();
+    assert_eq!((report.tasks, report.records), (1, 1));
+    let s = receiver.snapshot(true).unwrap();
+    assert_eq!(s.today_seconds, 3600.0);
+    assert_eq!(s.state.records[0].source, "completion");
+    assert_eq!(s.state.records[0].allocations[0].duration_seconds, 3600.0);
+    assert_eq!(receiver.import_from(&export).unwrap().records, 0);
+    assert_eq!(fs::read(&export).unwrap(), bytes);
+}
+
+// v1 备份可只读导入；原数据库打开时原子升级并保留旧计时与偏好。
+#[test]
+fn version_one_import_is_read_only_and_open_migrates_existing_data() {
+    let temp = Temp::new();
+    let path = temp.file("version-one.sqlite3");
+    let mut b = Backend::open(&path).unwrap();
+    b.set_test_time(utc("2026-11-26T12:00:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let id = add(&mut b, "旧数据", Cycle::Total);
+    toggle(&mut b, &id);
+    b.advance(10_000);
+    b.shutdown().unwrap();
+    b.conn
+        .execute_batch("DROP TABLE completion_credits; PRAGMA user_version=1;")
+        .unwrap();
+    drop(b);
+    let bytes = fs::read(&path).unwrap();
+    let mut receiver = Backend::open(&temp.file("legacy-receiver.sqlite3")).unwrap();
+    assert_eq!(receiver.import_from(&path).unwrap().records, 1);
+    assert_eq!(
+        receiver.snapshot(true).unwrap().state.records[0].duration_seconds,
+        10.0
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let mut upgraded = Backend::open(&path).unwrap();
+    upgraded.set_test_time(utc("2026-11-26T12:00:10Z"));
+    assert_eq!(upgraded.preferences.time_zone, "UTC");
+    assert_eq!(
+        finish(&mut upgraded, &id).state.tasks[0].elapsed_seconds,
+        3600.0
+    );
+    assert_eq!(
+        upgraded
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    validate(&upgraded.conn).unwrap();
+}
+
+// 写入失败时撤回补时、完成标记和本次计时刷盘，运行态保留供重试。
+#[test]
+fn finish_database_failure_rolls_back_the_whole_action() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("credit-rollback.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-26T12:00:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let id = add(&mut b, "重试", Cycle::Total);
+    toggle(&mut b, &id);
+    b.advance(10_000);
+    b.conn.execute_batch("CREATE TEMP TRIGGER fail_credit BEFORE INSERT ON completion_credits BEGIN SELECT RAISE(ABORT,'injected credit failure'); END;").unwrap();
+    assert!(b.command(Action::Finish { id: id.clone() }, true).is_err());
+    let s = b.snapshot(true).unwrap();
+    assert!(s.state.is_running);
+    assert!(!s.state.tasks[0].completed);
+    assert_eq!(s.state.tasks[0].elapsed_seconds, 10.0);
+    assert!(s.state.records.iter().all(|r| r.source != "completion"));
+    b.conn.execute_batch("DROP TRIGGER fail_credit;").unwrap();
+    assert_eq!(finish(&mut b, &id).state.tasks[0].elapsed_seconds, 3600.0);
+}
+
+// 损坏备份不能给同一记录叠加虚构区间和瞬时额度。
+#[test]
+fn import_rejects_credit_records_with_segments() {
+    let temp = Temp::new();
+    let path = temp.file("invalid-credit.sqlite3");
+    let mut source = Backend::open(&path).unwrap();
+    source.set_test_time(utc("2026-11-26T12:00:00Z"));
+    let id = add(&mut source, "损坏记录", Cycle::Total);
+    let record = finish(&mut source, &id).state.records[0].id.clone();
+    source
+        .conn
+        .execute(
+            "INSERT INTO segments(record_id,start_ms,end_ms) VALUES(?1,?2,?3)",
+            params![
+                record,
+                utc("2026-11-26T12:00:00Z"),
+                utc("2026-11-26T12:01:00Z")
+            ],
+        )
+        .unwrap();
+    drop(source);
+    let mut receiver = Backend::open(&temp.file("invalid-credit-receiver.sqlite3")).unwrap();
+    assert!(receiver.import_from(&path).is_err());
+    assert!(receiver.snapshot(true).unwrap().state.tasks.is_empty());
+}
+
 #[test]
 fn midnight_allocation_uses_actual_segments_and_completion_resets() {
     let temp = Temp::new();
@@ -768,7 +1032,7 @@ fn zone(b: &mut Backend, name: &str) -> Result<Snapshot, String> {
 }
 
 #[test]
-fn time_zone_preferences_default_for_old_files_and_persist_in_v1() {
+fn time_zone_preferences_default_for_old_files_and_persist_in_current_format() {
     let temp = Temp::new();
     let path = temp.file("time-zone.sqlite3");
     let mut b = Backend::open(&path).unwrap();
@@ -789,7 +1053,7 @@ fn time_zone_preferences_default_for_old_files_and_persist_in_v1() {
         b.conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        1
+        2
     );
 }
 

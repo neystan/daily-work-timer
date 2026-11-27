@@ -114,6 +114,9 @@ pub enum Action {
     Complete {
         id: String,
     },
+    Finish {
+        id: String,
+    },
     SaveTask {
         draft: TaskDraft,
         id: Option<String>,
@@ -280,6 +283,9 @@ impl Backend {
         conn.busy_timeout(Duration::from_secs(5))?;
         if exists {
             validate(&conn)?;
+            if migrate(&mut conn)? {
+                validate(&conn)?;
+            }
         } else {
             initialize(&mut conn)?;
         }
@@ -346,7 +352,10 @@ impl Backend {
         let alarm = flush(&tx, &mut session, now, &preferences.zone()?)?;
         let changes_totals = matches!(
             &action,
-            Action::SaveTask { .. } | Action::SaveRecord { .. } | Action::RemoveRecord { .. }
+            Action::SaveTask { .. }
+                | Action::SaveRecord { .. }
+                | Action::RemoveRecord { .. }
+                | Action::Finish { .. }
         );
         apply_action(&tx, &mut session, &mut preferences, action, now)?;
         if changes_totals {
@@ -867,6 +876,41 @@ fn apply_action(
             let (start, _) = period(&schedule, now.utc, &zone)?;
             conn.execute("INSERT INTO completions(schedule_id,period_start,completed) VALUES(?1,?2,1) ON CONFLICT(schedule_id,period_start) DO UPDATE SET completed=NOT completed", params![schedule.id, start])?;
         }
+        Action::Finish { id } => {
+            let row = task_row(conn, &id)?;
+            if availability(row.from, row.until, now.utc) != "active" {
+                return Err(invalid("任务不在有效期内，不能完成。"));
+            }
+            let schedule = schedule(conn, &row.schedule)?;
+            let (start, end) = period(&schedule, now.utc, &zone)?;
+            let target = target_at(conn, &schedule.id, start.max(now.utc))?;
+            let elapsed = overlap_sum(
+                conn,
+                Some(&id),
+                start,
+                end.min(row.until.unwrap_or(MAX_TIME)),
+            )?;
+            let missing = ((target * 60_000.0).round() as i64)
+                .saturating_sub(elapsed)
+                .max(0);
+            if missing > 0 {
+                let record = uuid::Uuid::new_v4().to_string();
+                // 补时是点击时刻的额度，不能用虚构区间影响其他日期的统计。
+                conn.execute(
+                    "INSERT INTO records(id,task_id,started_ms,source) VALUES(?1,?2,?3,'manual')",
+                    params![record, id, now.utc],
+                )?;
+                conn.execute(
+                    "INSERT INTO completion_credits(record_id,amount_ms) VALUES(?1,?2)",
+                    params![record, missing],
+                )?;
+            }
+            if session.saved.task.as_deref() == Some(&id) {
+                session.running = None;
+            }
+            session.saved.selected = id;
+            conn.execute("INSERT INTO completions(schedule_id,period_start,completed) VALUES(?1,?2,1) ON CONFLICT(schedule_id,period_start) DO UPDATE SET completed=1", params![schedule.id, start])?;
+        }
         Action::SaveTask { mut draft, id } => {
             let (from, until) = validate_draft(&mut draft, &zone)?;
             if let Some(id) = id {
@@ -957,10 +1001,22 @@ fn apply_action(
                 return Err(invalid("学习时长必须为正数。"));
             }
             let millis = draft.duration_minutes * 60_000.0;
-            if millis < 1.0 || millis > (MAX_TIME - start) as f64 {
+            let is_credit = if let Some(id) = &id {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM completion_credits WHERE record_id=?1)",
+                    [id],
+                    |r| r.get::<_, bool>(0),
+                )?
+            } else {
+                false
+            };
+            if millis < 1.0
+                || millis > MAX_MINUTES * 60_000.0
+                || (!is_credit && millis > (MAX_TIME - start) as f64)
+            {
                 return Err(invalid("学习时长超出支持范围。"));
             }
-            let end = start + millis.round() as i64;
+            let end = start.saturating_add(millis.round() as i64);
             let record = if let Some(id) = id {
                 ensure_record(conn, &id)?;
                 if session.saved.record.as_deref() == Some(&id) && session.running.is_some() {
@@ -984,10 +1040,17 @@ fn apply_action(
                 )?;
                 id
             };
-            conn.execute(
-                "INSERT INTO segments(record_id,start_ms,end_ms) VALUES(?1,?2,?3)",
-                params![record, start, end],
-            )?;
+            if is_credit {
+                conn.execute(
+                    "UPDATE completion_credits SET amount_ms=?1 WHERE record_id=?2",
+                    params![millis.round() as i64, record],
+                )?;
+            } else {
+                conn.execute(
+                    "INSERT INTO segments(record_id,start_ms,end_ms) VALUES(?1,?2,?3)",
+                    params![record, start, end],
+                )?;
+            }
         }
         Action::RemoveRecord { id } => {
             ensure_record(conn, &id)?;

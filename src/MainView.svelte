@@ -5,6 +5,7 @@
   import Button from './components/Button.svelte';
   import TaskMenu from './components/TaskMenu.svelte';
   import FocusTimer from './components/FocusTimer.svelte';
+  import BrandMark from './components/BrandMark.svelte';
   import TaskTime from './components/TaskTime.svelte';
   import TodayDuration from './components/TodayDuration.svelte';
   import type { TaskEditorSession, HistoryViewSession } from './lib/editor-session';
@@ -17,7 +18,7 @@
   import { openTimerWindow, setNativePinned } from './lib/native';
   import { cycleLabel } from './lib/preview-model';
   import { calendarDay } from './lib/calendar-clock';
-  import { formatDateHeading } from './lib/time-zone';
+  import { formatHeaderDateTime, timeZoneLabel, resolveTimeZone } from './lib/time-zone';
   import type { Task, TaskDraft, ManualRecordDraft } from './lib/types';
 
   let { session = null, visible = true }: { session?: MainViewSession | null; visible?: boolean } = $props();
@@ -55,7 +56,7 @@
     return () => { void setHistoryVisible(false); };
   });
 
-  const dateText = $derived(formatDateHeading($calendarDay.now, $preferences.timeZone));
+  const dateText = $derived(formatHeaderDateTime($calendarDay.now, $preferences.timeZone));
   const focusTask = $derived(resolveFocusTask($preview));
   const completedCount = $derived($preview.tasks.filter((task) => task.completed).length);
   const visibleTasks = $derived($preview.tasks.filter((task) => filter === 'all' || (filter === 'completed' ? task.completed : !task.completed)));
@@ -167,7 +168,7 @@
     const url = URL.createObjectURL(new Blob([JSON.stringify(preview.snapshot(), null, 2)], { type: 'application/json' }));
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = '每日计时器-界面预览.json';
+    anchor.download = '时迹-界面预览.json';
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     notify('预览数据已导出');
@@ -240,20 +241,21 @@
   }
 </script>
 
-<svelte:head><title>每日工作计时器</title></svelte:head>
+<svelte:head><title>时迹</title></svelte:head>
 <svelte:window onkeydown={handleSidebarEscape} />
 
 <div bind:this={mainSurface}>
   <div class="app-shell daily-shell">
     <header class="daily-header">
-      <button class="daily-brand" onclick={() => navigate('focus')} aria-label="每日工作计时器，返回计时"><Clock3 size={24} strokeWidth={1.6} /><span>每日工作计时器</span></button>
-      <nav class="daily-nav" aria-label="主导航">
-        <button aria-current={screen === 'focus' ? 'page' : undefined} onclick={() => navigate('focus')}><Clock3 size={16} />计时</button>
-        <button aria-current={screen === 'history' ? 'page' : undefined} onclick={() => navigate('history')}><History size={16} />记录</button>
-        <button aria-current={screen === 'settings' ? 'page' : undefined} onclick={() => navigate('settings')}><Settings size={16} />设置</button>
-      </nav>
-      <div class="daily-header-actions"><span class="header-date">{dateText}</span><button class="text-button" onclick={openWidget}><PanelTop size={16} /><span>桌面小窗</span></button></div>
+      <button class="daily-brand" onclick={() => navigate('focus')} aria-label="时迹，返回计时"><BrandMark /><span>时迹</span></button>
+      <div class="daily-header-actions"><time class="header-date" title={timeZoneLabel(resolveTimeZone($preferences.timeZone))}>{dateText}</time><button class="text-button" onclick={openWidget}><PanelTop size={16} /><span>桌面小窗</span></button></div>
     </header>
+
+    <nav class="daily-nav" aria-label="主导航">
+      <button aria-current={screen === 'focus' ? 'page' : undefined} onclick={() => navigate('focus')} title="计时"><Clock3 size={21} strokeWidth={1.7} /><span>计时</span></button>
+      <button aria-current={screen === 'history' ? 'page' : undefined} onclick={() => navigate('history')} title="记录"><History size={21} strokeWidth={1.7} /><span>记录</span></button>
+      <button class="nav-settings" aria-current={screen === 'settings' ? 'page' : undefined} onclick={() => navigate('settings')} title="设置"><Settings size={21} strokeWidth={1.7} /><span>设置</span></button>
+    </nav>
 
     <main class="daily-content" class:focus-content={screen === 'focus'}>
       {#if screen === 'focus'}
@@ -334,24 +336,23 @@
 </div>
 
 <style>
-  .daily-shell { height: 100dvh; min-height: 640px; min-width: 760px; width: 100%; max-width: none; margin: 0; border: 0; border-radius: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--page); }
-  .daily-header { height: 60px; flex: 0 0 60px; display: flex; align-items: center; gap: 36px; padding: 0 28px; border-bottom: 1px solid var(--rule); }
-  .daily-brand { display: inline-flex; align-items: center; gap: 10px; padding: 0; white-space: nowrap; font-size: 15px; font-weight: 600; }
-  .daily-brand > :global(svg) { color: var(--sage); }
-  .daily-nav { display: flex; align-self: stretch; gap: 8px; }
-  .daily-nav button { position: relative; min-width: 76px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 12px; color: var(--ink-secondary); }
+  .daily-shell { height: 100dvh; min-height: 640px; min-width: 760px; width: 100%; max-width: none; margin: 0; border: 0; border-radius: 0; display: grid; grid-template-columns: 72px minmax(0, 1fr); grid-template-rows: 64px minmax(0, 1fr); overflow: hidden; background: var(--page); }
+  .daily-header { grid-column: 1 / -1; display: flex; align-items: center; padding: 0 24px; border-bottom: 1px solid var(--rule); }
+  .daily-brand { display: inline-flex; align-items: center; gap: 12px; min-height: 44px; padding: 0; white-space: nowrap; font-size: 17px; font-weight: 600; }
+  .daily-nav { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 16px 8px 12px; border-right: 1px solid var(--rule); }
+  .daily-nav button { min-height: 64px; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 8px 4px; color: var(--ink-secondary); border-radius: var(--radius-control); font-size: 12px; }
   .daily-nav button:hover { color: var(--ink); background: var(--field); }
-  .daily-nav button[aria-current='page'] { color: var(--ink); font-weight: 600; }
-  .daily-nav button[aria-current='page']::after { content: ''; position: absolute; bottom: 0; left: 18px; right: 18px; height: 3px; border-radius: 2px 2px 0 0; background: var(--sage); }
+  .daily-nav button[aria-current='page'] { color: var(--accent); background: var(--selected); font-weight: 600; }
+  .daily-nav .nav-settings { margin-top: auto; }
   .daily-header-actions { margin-left: auto; display: flex; align-items: center; gap: 20px; white-space: nowrap; }
   .header-date { color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
-  .daily-content { flex: 1; min-height: 0; overflow: auto; padding: 32px; }
+  .daily-content { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; overflow: auto; padding: 32px; }
   .focus-content { padding: 0; overflow: hidden; }
   .focus-workspace { position: relative; height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
-  .focus-workspace.with-sidebar { grid-template-columns: 320px minmax(0, 1fr); }
-  .focus-primary { grid-column: 1; grid-row: 1; min-width: 0; min-height: 0; display: flex; padding: 32px; }
+  .focus-workspace.with-sidebar { grid-template-columns: 300px minmax(0, 1fr); }
+  .focus-primary { grid-column: 1; grid-row: 1; min-width: 0; min-height: 0; display: flex; padding: 12px 24px; }
   .with-sidebar .focus-primary, .with-sidebar .focus-footer { grid-column: 2; }
-  .focus-footer { grid-column: 1; grid-row: 2; display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 64px; margin: 0 32px; border-top: 1px solid var(--rule); }
+  .focus-footer { grid-column: 1; grid-row: 2; display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 56px; margin: 0 24px; border-top: 1px solid var(--rule); }
   .focus-total { display: flex; align-items: baseline; gap: 12px; color: var(--ink-secondary); white-space: nowrap; }
   .focus-total strong { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
   .work-sound { min-height: 44px; display: inline-flex; align-items: center; gap: 8px; padding: 0 8px; color: var(--ink-secondary); border-radius: var(--radius-control); }
@@ -392,16 +393,13 @@
   .sidebar-empty { display: grid; justify-items: center; gap: 16px; padding: 40px 8px; color: var(--ink-secondary); }
   .work-empty { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 16px; color: var(--ink-secondary); }
   @media (max-width: 1000px) {
-    .daily-header { padding: 0 24px; gap: 20px; }
-    .daily-nav { gap: 0; }
-    .daily-nav button { min-width: 64px; padding: 0 8px; }
-    .header-date { display: none; }
+    .daily-shell { grid-template-columns: 64px minmax(0, 1fr); }
+    .daily-header { padding: 0 20px; }
+    .daily-header-actions { gap: 12px; }
     .focus-workspace.with-sidebar { grid-template-columns: 280px minmax(0, 1fr); }
-    .focus-primary { padding-right: 24px; padding-left: 24px; }
-    .focus-footer { margin-right: 24px; margin-left: 24px; flex-wrap: wrap; gap: 0; padding: 8px 0; }
-  }
-  @media (max-height: 680px) {
-    .focus-primary { padding-top: 16px; padding-bottom: 16px; }
+    .focus-primary { padding: 12px; }
+    .focus-footer { margin-right: 16px; margin-left: 16px; flex-wrap: wrap; gap: 0; padding: 4px 0; }
+    .with-sidebar .work-sound span { display: none; }
   }
 
 </style>

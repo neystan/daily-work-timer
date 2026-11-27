@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { availableTimeZones, dateTimeInput, inputInstant, localDateTimeTimestamp, resolveTimeZone, zonedDate, zonedDayBounds } from '../src/lib/time-zone.ts';
+import { availableTimeZones, dateTimeInput, formatHeaderDateTime, inputInstant, localDateTimeTimestamp, resolveTimeZone, zonedDate, zonedDayBounds } from '../src/lib/time-zone.ts';
 import { historyDates, historyRows, allocationElapsed } from '../src/lib/history-projection.ts';
 import { projectNativeToday } from '../src/lib/native-business.ts';
 import type { StudyRecord } from '../src/lib/types.ts';
+
+test('页首时钟按应用时区显示月日时分星期，午夜采用24小时制', () => {
+  const instant = Date.parse('2026-11-27T05:00:00Z');
+  assert.equal(formatHeaderDateTime(instant, 'America/New_York'), '11月27日 00:00 星期五');
+  assert.equal(formatHeaderDateTime(instant, 'Asia/Shanghai'), '11月27日 13:00 星期五');
+  assert.equal(formatHeaderDateTime(instant - 60_000, 'America/New_York'), '11月26日 23:59 星期四');
+});
 
 test('the same instant has the selected calendar date and input fields, independent of the computer zone', () => {
   const instant = '2026-11-27T04:30:17.123Z';

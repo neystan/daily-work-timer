@@ -130,6 +130,16 @@ export function formatDateHeading(timestamp: number, timeZone = SYSTEM_TIME_ZONE
   return new Intl.DateTimeFormat('zh-CN', { timeZone: resolveTimeZone(timeZone), month: 'long', day: 'numeric', weekday: 'long' }).format(timestamp);
 }
 
+/** 页首显示应用时区的月日、24 小时时分与星期，不跟随计时器秒刷新。 */
+export function formatHeaderDateTime(timestamp: number, timeZone = SYSTEM_TIME_ZONE): string {
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: resolveTimeZone(timeZone), month: 'numeric', day: 'numeric',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'long',
+  }).formatToParts(timestamp);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.month}月${values.day}日 ${values.hour}:${values.minute} ${values.weekday}`;
+}
+
 export function calendarDateLabel(date: string): string {
   const value = Date.parse(`${date}T12:00:00Z`);
   return Number.isFinite(value) ? formatDateHeading(value, 'UTC') : date;

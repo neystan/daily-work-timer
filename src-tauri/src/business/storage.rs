@@ -4,7 +4,27 @@ use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 
 const APPLICATION_ID: i64 = 0x44575431;
-const FORMAT_VERSION: i64 = 1;
+const FORMAT_VERSION: i64 = 2;
+
+const CREDIT_SCHEMA: &str = "CREATE TABLE completion_credits(record_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE, amount_ms INTEGER NOT NULL CHECK(typeof(amount_ms)='integer' AND amount_ms>0));";
+
+// 已验证的旧数据文件只增加补时额度表，升级在一个事务内完成。
+pub(super) fn migrate(conn: &mut Connection) -> BResult<bool> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version == 1 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(CREDIT_SCHEMA)?;
+        tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
+        tx.commit()?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+// 只读导入旧备份时，不要求存在新版补时表，也不修改源文件。
+fn has_credit_schema(conn: &Connection) -> BResult<bool> {
+    Ok(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? >= 2)
+}
 
 pub(super) struct TaskRow {
     pub id: String,
@@ -41,6 +61,7 @@ pub(super) fn initialize(conn: &mut Connection) -> BResult<()> {
         CREATE INDEX segments_record ON segments(record_id,start_ms);
         CREATE INDEX segments_time ON segments(start_ms,end_ms);
     ")?;
+    tx.execute_batch(CREDIT_SCHEMA)?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
     tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
     write_meta(&tx, "session", &PersistedSession::default())?;
@@ -167,23 +188,45 @@ pub(super) fn overlap_sum(
     if until <= from {
         return Ok(0);
     }
-    let sum: f64 = if let Some(task) = task {
+    let mut sum: f64 = if let Some(task) = task {
         conn.query_row("SELECT COALESCE(SUM(CAST(MIN(s.end_ms,?3)-MAX(s.start_ms,?2) AS REAL)),0) FROM segments s JOIN records r ON r.id=s.record_id WHERE r.task_id=?1 AND s.start_ms<?3 AND s.end_ms>?2", params![task, from, until], |r| r.get(0))?
     } else {
         conn.query_row("SELECT COALESCE(SUM(CAST(MIN(end_ms,?2)-MAX(start_ms,?1) AS REAL)),0) FROM segments WHERE start_ms<?2 AND end_ms>?1", params![from, until], |r| r.get(0))?
     };
+    if has_credit_schema(conn)? {
+        let credit: f64 = if let Some(task) = task {
+            conn.query_row("SELECT COALESCE(SUM(CAST(c.amount_ms AS REAL)),0) FROM completion_credits c JOIN records r ON r.id=c.record_id WHERE r.task_id=?1 AND r.started_ms>=?2 AND r.started_ms<?3", params![task, from, until], |r| r.get(0))?
+        } else {
+            conn.query_row("SELECT COALESCE(SUM(CAST(c.amount_ms AS REAL)),0) FROM completion_credits c JOIN records r ON r.id=c.record_id WHERE r.started_ms>=?1 AND r.started_ms<?2", params![from, until], |r| r.get(0))?
+        };
+        sum += credit;
+    }
     if !sum.is_finite() || sum > i64::MAX as f64 {
         return Err(invalid("累计时长超出支持范围。"));
     }
     Ok(sum.round() as i64)
 }
 pub(super) fn record_views(conn: &Connection, only: Option<&str>) -> BResult<Vec<StudyRecord>> {
-    let sql = if only.is_some() {
-        "SELECT r.id,r.task_id,r.started_ms,r.source,COALESCE(SUM(CAST(s.end_ms-s.start_ms AS REAL)),0) FROM records r LEFT JOIN segments s ON s.record_id=r.id WHERE r.id=?1 GROUP BY r.id ORDER BY r.started_ms DESC,r.id"
+    let (credit_join, record_source, duration) = if has_credit_schema(conn)? {
+        (
+            "LEFT JOIN completion_credits c ON c.record_id=r.id",
+            "CASE WHEN c.record_id IS NOT NULL THEN 'completion' ELSE r.source END",
+            "COALESCE(c.amount_ms,SUM(CAST(s.end_ms-s.start_ms AS REAL)),0)",
+        )
     } else {
-        "SELECT r.id,r.task_id,r.started_ms,r.source,COALESCE(SUM(CAST(s.end_ms-s.start_ms AS REAL)),0) FROM records r LEFT JOIN segments s ON s.record_id=r.id WHERE ?1 IS NULL GROUP BY r.id ORDER BY r.started_ms DESC,r.id"
+        (
+            "",
+            "r.source",
+            "COALESCE(SUM(CAST(s.end_ms-s.start_ms AS REAL)),0)",
+        )
     };
-    let mut stmt = conn.prepare(sql)?;
+    let condition = if only.is_some() {
+        "r.id=?1"
+    } else {
+        "?1 IS NULL"
+    };
+    let sql = format!("SELECT r.id,r.task_id,r.started_ms,{record_source},{duration} FROM records r LEFT JOIN segments s ON s.record_id=r.id {credit_join} WHERE {condition} GROUP BY r.id ORDER BY r.started_ms DESC,r.id");
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([only], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -221,6 +264,17 @@ pub(super) fn attach_allocations(
 ) -> BResult<()> {
     use std::collections::BTreeMap;
     for record in records {
+        if record.source == "completion" {
+            let at = parse_timestamp(&record.started_at, false, zone)?;
+            record.allocations = vec![DayAllocation {
+                date: zone.at(at)?.format("%Y-%m-%d").to_string(),
+                started_at: zone
+                    .at(at)?
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+                duration_seconds: record.duration_seconds,
+            }];
+            continue;
+        }
         let mut segments = conn
             .prepare("SELECT start_ms,end_ms FROM segments WHERE record_id=?1 ORDER BY start_ms")?
             .query_map([&record.id], |r| {
@@ -298,9 +352,9 @@ pub(super) fn validate(conn: &Connection) -> BResult<()> {
     let app: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if app != APPLICATION_ID {
-        return Err(invalid("此文件不是每日工作计时器的数据文件。"));
+        return Err(invalid("此文件不是时迹的数据文件。"));
     }
-    if version != FORMAT_VERSION {
+    if version != 1 && version != FORMAT_VERSION {
         return Err(invalid("数据文件版本不受支持，请使用兼容版本。"));
     }
     let integrity: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
@@ -357,6 +411,12 @@ pub(super) fn validate(conn: &Connection) -> BResult<()> {
     let bad_segments: i64 = conn.query_row("SELECT COUNT(*) FROM segments WHERE end_ms<start_ms OR start_ms < -62135596800000 OR end_ms > 253402300799999", [], |r| r.get(0))?;
     if bad != 0 || bad_segments != 0 {
         return Err(invalid("学习记录数据无效。"));
+    }
+    if version >= 2 {
+        let bad_credits: i64 = conn.query_row("SELECT COUNT(*) FROM completion_credits c JOIN records r ON r.id=c.record_id WHERE typeof(c.amount_ms)!='integer' OR c.amount_ms<=0 OR c.amount_ms>?1 OR r.source!='manual' OR EXISTS(SELECT 1 FROM segments s WHERE s.record_id=c.record_id)", [MAX_MINUTES * 60_000.0], |r| r.get(0))?;
+        if bad_credits != 0 {
+            return Err(invalid("完成补时数据无效。"));
+        }
     }
     // Required tables must be present even when no rows exist.
     conn.query_row("SELECT COUNT(*) FROM completions", [], |r| {
@@ -447,9 +507,24 @@ pub(super) fn import_data(dest: &Connection, source: &Connection) -> BResult<Imp
                 record.id,
                 record.task_id,
                 parse_timestamp(&record.started_at, false, &AppTimeZone::System)?,
-                record.source
+                if record.source == "completion" {
+                    "manual"
+                } else {
+                    &record.source
+                }
             ],
         )?;
+        if record.source == "completion" {
+            let amount: i64 = source.query_row(
+                "SELECT amount_ms FROM completion_credits WHERE record_id=?1",
+                [&record.id],
+                |r| r.get(0),
+            )?;
+            dest.execute(
+                "INSERT INTO completion_credits(record_id,amount_ms) VALUES(?1,?2)",
+                params![record.id, amount],
+            )?;
+        }
         let segments = source
             .prepare("SELECT start_ms,end_ms FROM segments WHERE record_id=?1 ORDER BY id")?
             .query_map([&record.id], |r| {

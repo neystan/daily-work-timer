@@ -153,8 +153,8 @@
 
 <style>
   .flip-clock {
-    --flip-width: min(480px, 100cqw);
-    --flip-size: min(148px, calc(var(--flip-width) / var(--flip-units)));
+    --flip-width: var(--focus-clock-width, min(480px, 100cqw));
+    --flip-size: calc(var(--flip-width) / var(--flip-units));
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -183,7 +183,5 @@
   .flip-clock :global(.flip-old), .flip-clock :global(.flip-next) { z-index: 3; }
   .flip-clock :global(.flip-next) { transform: rotateX(90deg); }
   .flip-clock :global(.is-changing .flip-old), .flip-clock :global(.is-changing .flip-next) { will-change: transform, opacity; }
-  @media (max-height: 760px) { .flip-clock { --flip-size: min(112px, calc(var(--flip-width) / var(--flip-units))); } }
-  @media (max-height: 680px) { .flip-clock { --flip-size: min(100px, calc(var(--flip-width) / var(--flip-units))); } }
   @media (prefers-reduced-motion: reduce) { .flip-clock :global(*) { will-change: auto !important; } }
 </style>

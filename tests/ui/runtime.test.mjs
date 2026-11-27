@@ -6,7 +6,23 @@ import path from 'node:path';
 import { createServer } from 'node:http';
 import { CdpConnection } from './lib/cdp.mjs';
 import { reportExitCode } from './lib/report.mjs';
-import { preflight, removeOwnedProfile, waitUntil } from './lib/runtime.mjs';
+import { preflight, removeOwnedProfile, resolveLoadedModuleUrl, waitUntil } from './lib/runtime.mjs';
+
+// 热更新后的真实模块地址包含版本参数，读取裸路径会错误创建另一份独立状态。
+test('模块解析保留已加载的Vite参数并选择当前实例', () => {
+  const base = 'http://127.0.0.1:5174/';
+  const resources = [
+    `${base}src/lib/preview-store.ts?t=100`,
+    `${base}src/lib/appearance.ts?t=101`,
+    `${base}src/lib/preview-store.ts?t=200`,
+    'http://127.0.0.1:5173/src/lib/preview-store.ts?t=300',
+  ];
+  assert.equal(resolveLoadedModuleUrl(resources, '/src/lib/preview-store.ts', base), `${base}src/lib/preview-store.ts?t=200`);
+  assert.equal(resolveLoadedModuleUrl(resources, '/src/lib/appearance.ts', base), `${base}src/lib/appearance.ts?t=101`);
+  assert.equal(resolveLoadedModuleUrl([`${base}src/lib/preview-store.ts`], '/src/lib/preview-store.ts', base), `${base}src/lib/preview-store.ts`);
+  assert.throws(() => resolveLoadedModuleUrl([], '/src/lib/preview-store.ts', base), /尚未加载/);
+  assert.throws(() => resolveLoadedModuleUrl(resources, '/src/lib/native.ts', base), /未授权/);
+});
 
 // 内存连接只回放协议消息，不启动浏览器或访问任何应用页面。
 class SocketStub extends EventTarget {

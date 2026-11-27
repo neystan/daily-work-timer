@@ -23,7 +23,7 @@ export interface NativeSource {
   now: () => number;
 }
 export type BusinessAction =
-  | { type: 'select' | 'complete' | 'removeTask' | 'removeRecord'; id: string }
+  | { type: 'select' | 'complete' | 'finish' | 'removeTask' | 'removeRecord'; id: string }
   | { type: 'toggle'; id?: string }
   | { type: 'saveTask'; draft: TaskDraft; id?: string }
   | { type: 'saveRecord'; draft: ManualRecordDraft; id?: string }

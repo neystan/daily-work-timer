@@ -5,6 +5,7 @@ import {
   cycleLabel,
   deleteRecord,
   deleteTask,
+  finishTask,
   formatClock,
   formatDuration,
   localDateTime,
@@ -20,6 +21,68 @@ import {
 import type { TaskDraft } from '../src/lib/types.ts';
 
 const START = '2026-11-26T10:00:00-05:00';
+
+// 完成按任务累计补差额，保留真实计时记录，重复操作及继续计时均不能重记补时。
+test('finishing fills only the aggregate shortfall, pauses, and resumes into overtime', () => {
+  const initial = createPreviewState();
+  initial.tasks[0] = { ...initial.tasks[0], targetMinutes: 60, elapsedSeconds: 1800 };
+  initial.records = [
+    { id: 'earlier', taskId: initial.tasks[0].id, startedAt: START, durationSeconds: 1200, source: 'timer' },
+    { id: 'current', taskId: initial.tasks[0].id, startedAt: START, durationSeconds: 600, source: 'timer' },
+  ];
+  initial.activeRecordId = 'current';
+  const running = tick(toggleTimer(initial), 10);
+  const finished = finishTask(running, initial.tasks[0].id, START);
+  const credit = finished.records.at(-1)!;
+
+  assert.equal(finished.isRunning, false);
+  assert.equal(finished.tasks[0].completed, true);
+  assert.equal(finished.tasks[0].elapsedSeconds, 3600);
+  assert.equal(credit.durationSeconds, 1790);
+  assert.equal(credit.source, 'completion');
+  assert.equal(credit.startedAt, START);
+  assert.equal(finished.records.find((record) => record.id === 'current')?.durationSeconds, 610);
+  assert.deepEqual(finishTask(finished, initial.tasks[0].id, START), finished);
+
+  const resumed = tick(toggleTimer(finished), 5);
+  assert.equal(resumed.tasks[0].elapsedSeconds, 3605);
+  assert.equal(resumed.activeRecordId, 'current');
+  assert.equal(resumed.records.at(-1)?.durationSeconds, 1790);
+  assert.equal(finishTask(resumed, initial.tasks[0].id, START).tasks[0].elapsedSeconds, 3605);
+  assert.equal(finishTask(resumed, initial.tasks[0].id, START).records.length, finished.records.length);
+});
+
+// 超时任务保持原累计；旁边任务的完成操作不应停止当前工作的计时。
+test('finishing preserves overtime and only pauses the matching active task', () => {
+  const initial = toggleTimer(createPreviewState());
+  const finishedOther = finishTask(initial, initial.tasks[1].id, START);
+  assert.equal(finishedOther.tasks[1].elapsedSeconds, 2400);
+  assert.equal(finishedOther.tasks[1].completed, true);
+  assert.equal(finishedOther.isRunning, true);
+  assert.equal(finishedOther.records.length, initial.records.length);
+  for (const availability of ['scheduled', 'expired'] as const) {
+    const unavailable = { ...initial, tasks: initial.tasks.map((task, index) => index ? task : { ...task, availability }) };
+    assert.deepEqual(finishTask(unavailable, initial.tasks[0].id, START), unavailable);
+  }
+});
+
+// 编辑、删除和备份导入均保留补时的独立来源与累计变化。
+test('completion credits retain their point semantics when edited, deleted, and imported', () => {
+  const initial = createPreviewState();
+  const finished = finishTask(initial, initial.tasks[0].id, START);
+  const credit = finished.records.at(-1)!;
+  const edited = saveManualRecord(finished, {
+    taskId: initial.tasks[0].id, startedAt: '2026-11-26T23:55:00-05:00', durationMinutes: 50,
+  }, credit.id);
+  const editedCredit = edited.records.at(-1)!;
+  assert.equal(editedCredit.source, 'completion');
+  assert.equal(editedCredit.durationSeconds, 3000);
+  assert.equal(edited.tasks[0].elapsedSeconds, 1932 + 3000);
+  assert.equal(deleteRecord(edited, credit.id).tasks[0].elapsedSeconds, 1932);
+  const imported = mergePreviewState({ ...initial, tasks: [], records: [] }, edited).state;
+  assert.deepEqual(imported.records.at(-1), editedCredit);
+  assert.equal(imported.tasks[0].elapsedSeconds, edited.tasks[0].elapsedSeconds);
+});
 
 test('marking a running task completed preserves the timer and record', () => {
   const initial = createPreviewState();

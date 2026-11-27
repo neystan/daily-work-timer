@@ -2,7 +2,8 @@
  * Browser-only interaction preview, to be replaced by Rust snapshots and events.
  * Task elapsed values are simple aggregates of the demonstration records. This
  * model does not implement calendar/custom-cycle resets, persistence, background
- * clocks, or production timer recovery. Completion is independent of timing.
+ * clocks, or production timer recovery. The checkbox mark remains independent;
+ * the explicit finish action pauses and credits the missing target duration.
  */
 import type { ManualRecordDraft, PreviewState, StudyRecord, Task, TaskDraft } from './types.ts';
 
@@ -53,7 +54,7 @@ function importedTask(value: unknown): Task {
 function importedRecord(value: unknown): StudyRecord {
   if (!isObject(value) || !isText(value.id) || !isText(value.taskId) || !isText(value.startedAt)
     || !isFiniteNumber(value.durationSeconds) || value.durationSeconds < 0
-    || (value.source !== 'timer' && value.source !== 'manual')) {
+    || (value.source !== 'timer' && value.source !== 'manual' && value.source !== 'completion')) {
     throw new Error('导入记录格式无效，请检查任务、开始时间和时长。');
   }
   return {
@@ -214,6 +215,23 @@ export function toggleCompleted(state: PreviewState, id: string): PreviewState {
   return { ...state, tasks: state.tasks.map((task) => task.id === id ? { ...task, completed: !task.completed } : task) };
 }
 
+/** 补足当前预览累计的目标差额并暂停该任务，补时独立记在点击时刻。 */
+export function finishTask(state: PreviewState, id: string, now = new Date().toISOString()): PreviewState {
+  const task = state.tasks.find((item) => item.id === id);
+  if (!task || task.availability !== 'active') return { ...state };
+  const missing = Math.max(0, task.targetMinutes * 60 - task.elapsedSeconds);
+  const credit: StudyRecord | null = missing > 0 ? {
+    id: newId('record'), taskId: id, startedAt: now, durationSeconds: missing, source: 'completion',
+  } : null;
+  return {
+    ...state,
+    tasks: state.tasks.map((item) => item.id === id
+      ? { ...item, elapsedSeconds: item.elapsedSeconds + missing, completed: true } : item),
+    records: credit ? [...state.records, credit] : state.records,
+    isRunning: state.activeTaskId === id ? false : state.isRunning,
+  };
+}
+
 export function tick(state: PreviewState, seconds = 1): PreviewState {
   const elapsed = nonnegativeInteger(seconds);
   const activeRecord = state.records.find((record) =>
@@ -274,7 +292,8 @@ export function saveManualRecord(state: PreviewState, draft: ManualRecordDraft, 
   const record: StudyRecord = {
     id: before?.id ?? newId('record'),
     taskId: draft.taskId, startedAt: draft.startedAt,
-    durationSeconds: nonnegativeInteger(Math.round(draft.durationMinutes * 60)), source: 'manual',
+    durationSeconds: nonnegativeInteger(Math.round(draft.durationMinutes * 60)),
+    source: before?.source === 'completion' ? 'completion' : 'manual',
   };
   const editsActive = before?.id === state.activeRecordId;
   return {

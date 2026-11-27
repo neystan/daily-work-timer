@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { get } from 'svelte/store';
 import { createPreviewDisplay, recordElapsedSeconds, taskElapsedSeconds } from '../src/lib/preview-display.ts';
-import { createPreviewState, toggleTimer } from '../src/lib/preview-model.ts';
+import { createPreviewState, finishTask, toggleTimer } from '../src/lib/preview-model.ts';
 
 function fixture() {
   let now = 10_000;
@@ -10,6 +10,20 @@ function fixture() {
   const display = createPreviewDisplay({ state: initial, updatedAt: now }, () => now);
   return { initial, display, advance(ms: number) { now += ms; }, get now() { return now; } };
 }
+
+// 完成前读取当前投影，未保存的真实秒数只计入一次，补时额度相应减少。
+test('finishing uses the uncommitted display time before calculating its credit', () => {
+  const f = fixture();
+  f.advance(65_000);
+  const finished = finishTask(f.display.current(), 'task-reading', '2026-11-26T15:01:05Z');
+  f.display.setSnapshot({ state: finished, updatedAt: f.now });
+  assert.equal(finished.records.at(-1)?.durationSeconds, 2700 - 1932 - 65);
+  assert.equal(finished.tasks[0].elapsedSeconds, 2700);
+  f.advance(120_000);
+  assert.equal(get(f.display.elapsed), 0);
+  assert.equal(f.display.current().tasks[0].elapsedSeconds, 2700);
+  assert.deepEqual(finishTask(f.display.current(), 'task-reading'), finished);
+});
 
 test('clock refreshes preserve collection identity and do not notify snapshot consumers', () => {
   const f = fixture();

@@ -30,8 +30,8 @@ export interface StudyRecord {
   taskId: string;
   startedAt: string;
   durationSeconds: number;
-  source: 'timer' | 'manual';
-  /** Real segment intersections, supplied only with native history snapshots. */
+  source: 'timer' | 'manual' | 'completion';
+  /** 原生快照提供实际片段分配；完成补时作为点击时刻的单笔额度分配。 */
   allocations?: { date: string; startedAt: string; durationSeconds: number }[];
 }
 

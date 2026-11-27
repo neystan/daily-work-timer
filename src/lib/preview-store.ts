@@ -12,7 +12,7 @@ import type { Preferences, PreviewEnvelope } from './preview-persistence';
 import type { ManualRecordDraft, PreviewState, TaskDraft } from './types';
 import { inputInstant, resolveTimeZone } from './time-zone';
 import {
-  selectTask, toggleTimer, toggleCompleted,
+  selectTask, toggleTimer, toggleCompleted, finishTask,
   saveTask, deleteTask, saveManualRecord, deleteRecord, reorderTasks, mergePreviewState
 } from './preview-model';
 
@@ -103,6 +103,8 @@ export const preview = {
   select(id: string) { return mutate({ type: 'select', id }, () => selectTask(current(), id)); },
   toggle(id?: string) { return mutate({ type: 'toggle', id }, () => toggleTimer(current(), id, new Date().toISOString())); },
   complete(id: string) { return mutate({ type: 'complete', id }, () => toggleCompleted(current(), id)); },
+  /** 先折入未提交的计时秒数，再执行可重复调用的完成补时。 */
+  finish(id: string) { return mutate({ type: 'finish', id }, () => finishTask(current(), id)); },
   saveTask(draft: TaskDraft, id?: string) { return mutate({ type: 'saveTask', draft, id }, () => saveTask(current(), draft, id)); },
   removeTask(id: string) { return mutate({ type: 'removeTask', id }, () => deleteTask(current(), id)); },
   saveRecord(draft: ManualRecordDraft, id?: string) { return mutate({ type: 'saveRecord', draft, id }, () => saveManualRecord(current(), draft, id)); },

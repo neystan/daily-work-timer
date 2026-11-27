@@ -217,7 +217,7 @@ fn apply_window_mode(
             native(window.set_always_on_top(pinned))?;
             // Keep a taskbar recovery path for the undecorated widget as well.
             native(window.set_skip_taskbar(false))?;
-            native(window.set_title("每日工作计时器 · 悬浮窗"))?;
+            native(window.set_title("时迹 · 悬浮窗"))?;
             native(window.set_size(LogicalSize::new(344.0, 176.0)))?;
             let position = if state.timer_position_valid.load(Ordering::SeqCst) {
                 Some(state.timer_position.load(Ordering::SeqCst))
@@ -236,7 +236,7 @@ fn apply_window_mode(
             native(window.set_min_size(Some(LogicalSize::new(760.0, 640.0))))?;
             native(window.set_always_on_top(false))?;
             native(window.set_skip_taskbar(false))?;
-            native(window.set_title("每日工作计时器"))?;
+            native(window.set_title("时迹"))?;
             let size = state.main_size.load(Ordering::SeqCst);
             if size == 0 {
                 native(window.set_size(LogicalSize::new(1180.0, 850.0)))?;
@@ -503,7 +503,7 @@ fn run_with_options(output: Option<(PathBuf, u64, bool)>, business_output: Optio
                     .resizable(false)
                     .always_on_top(true)
                     .skip_taskbar(false)
-                    .title("每日工作计时器 · 最小计时诊断");
+                    .title("时迹 · 最小计时诊断");
             }
             let window = builder.build()?;
             if !preview_probe {

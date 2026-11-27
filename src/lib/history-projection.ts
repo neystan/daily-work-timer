@@ -10,6 +10,10 @@ export interface HistoryRow {
 interface HistoryOptions { mode: 'date' | 'task' | 'all'; selectedDate: string; selectedTask: string }
 function allocations(record: StudyRecord, timeZone = 'system') {
   if (record.allocations?.length) return record.allocations;
+  // 完成补时是瞬时额度，全部归点击日期，不虚构延伸至次日的学习区间。
+  if (record.source === 'completion') return [{
+    date: zonedDate(record.startedAt, timeZone), startedAt: record.startedAt, durationSeconds: record.durationSeconds,
+  }];
   // Old browser-only snapshots did not carry exact instants or actual timer fragments.
   if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(record.startedAt)) return [{
     date: zonedDate(record.startedAt, timeZone), startedAt: record.startedAt, durationSeconds: record.durationSeconds,

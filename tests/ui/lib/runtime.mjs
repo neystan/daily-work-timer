@@ -6,6 +6,20 @@ import { CdpConnection } from './cdp.mjs';
 import { validateOutputRoot } from './options.mjs';
 import { reportExitCode } from './report.mjs';
 
+// 保留页面已经加载的完整模块地址，避免省略 Vite 热更新参数后创建第二份 store。
+export function resolveLoadedModuleUrl(resources, modulePath, pageUrl) {
+  if (!/^\/src\/lib\/(preview-store|appearance)\.ts$/.test(modulePath)) throw new Error('拒绝读取未授权的测试模块。');
+  const page = new URL(pageUrl);
+  const matches = resources.filter((name) => {
+    try {
+      const url = new URL(name, page);
+      return url.origin === page.origin && url.pathname === modulePath;
+    } catch { return false; }
+  });
+  if (!matches.length) throw new Error(`页面尚未加载应用模块：${modulePath}`);
+  return new URL(matches.at(-1), page).href;
+}
+
 // 等待条件时同时检查取消与截止时间，保留最后一个有意义的错误。
 export async function waitUntil(read, label, { signal, timeoutMs = 12_000 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -184,6 +198,11 @@ function createHarness(client, controller, baseUrl, output, report) {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
     return result.result.value;
   }
+  // 测试观察和专用设置操作必须复用应用实际加载的模块实例，不能额外导入裸路径。
+  async function evaluateModule(session, modulePath, operation) {
+    const resolver = resolveLoadedModuleUrl.toString();
+    return evaluate(session, `(async()=>{const resolve=${resolver};const url=resolve(performance.getEntriesByType('resource').map(entry=>entry.name),${JSON.stringify(modulePath)},location.href);const module=await import(url);return (async(module)=>{${operation}})(module);})()`);
+  }
   // 动画帧有短定时兜底，后台或尚未导航的标签不会无限挂起。
   async function settle(session) {
     await evaluate(session, 'new Promise(resolve=>{let done=false;const finish=()=>{if(!done){done=true;resolve();}};setTimeout(finish,150);requestAnimationFrame(()=>requestAnimationFrame(finish));})');
@@ -192,7 +211,7 @@ function createHarness(client, controller, baseUrl, output, report) {
   async function assertPreview(session) {
     try {
       assert.equal(await evaluate(session, "typeof window.__TAURI_INTERNALS__ === 'undefined'"), true, '页面不得含 Tauri 注入');
-      assert.equal(await evaluate(session, "(async()=>{const m=await import('/src/lib/preview-store.ts');return m.nativeBusinessMode;})()"), false, '页面不得使用原生业务');
+      assert.equal(await evaluateModule(session, '/src/lib/preview-store.ts', 'return module.nativeBusinessMode;'), false, '页面不得使用原生业务');
     } catch (error) {
       controller.abort(new Error('页面隔离检查失败，已拒绝继续操作任务。', { cause: error }));
       signal.throwIfAborted();
@@ -244,7 +263,7 @@ function createHarness(client, controller, baseUrl, output, report) {
   // 读取隔离预览快照；不读取桌面 SQLite 或复用用户浏览器存储。
   async function state(session) {
     await assertPreview(session);
-    return evaluate(session, "(async()=>{const {preview}=await import('/src/lib/preview-store.ts');return preview.current();})()");
+    return evaluateModule(session, '/src/lib/preview-store.ts', 'return module.preview.current();');
   }
   // 只保存自有标签截图，浏览器配置和缓存不作为仓库文件。
   async function screenshot(session, name) {
@@ -275,6 +294,6 @@ function createHarness(client, controller, baseUrl, output, report) {
     if (await evaluate(session, 'document.querySelector(".sidebar-toggle")?.getAttribute("aria-expanded") === "false"')) await click(session, '.sidebar-toggle');
     await waitDOM(session, '!document.querySelector(".sidebar-scroll").hidden', '侧栏展开');
   }
-  return { baseUrl, command, evaluate, createPage, viewport, click, key, fill, state, waitDOM, screenshot, navigate, check, expandSidebar,
+  return { baseUrl, command, evaluate, evaluateModule, createPage, viewport, click, key, fill, state, waitDOM, screenshot, navigate, check, expandSidebar,
     waitUntil: (read, label, timeoutMs) => waitUntil(read, label, { signal, timeoutMs }) };
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 // 保留已有十一项实际前端检查，所有操作都由独立浏览器运行器提供。
-export async function runBrowserScenarios({ baseUrl, command, createPage, waitDOM, state, evaluate, expandSidebar, screenshot, viewport, check, click, fill, waitUntil, navigate, key }) {
+export async function runBrowserScenarios({ baseUrl, command, createPage, waitDOM, state, evaluate, evaluateModule, expandSidebar, screenshot, viewport, check, click, fill, waitUntil, navigate, key }) {
   const main = await createPage(baseUrl);
   await waitDOM(main, '!!document.querySelector(".focus-timer-toggle")', '主计时器加载');
   let rustId;
@@ -42,7 +42,7 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     return { rustId, recordId, focus: 'main-timer-toggle' };
   });
 
-  await check('暂停与继续保持同一任务和记录，完成标记不暂停', async () => {
+  await check('暂停继续保持原记录，完成补足目标并暂停且重复不补', async () => {
     assert.ok(rustId);
     await waitUntil(async () => (await state(main)).tasks.find((task) => task.id === rustId).elapsedSeconds > 0, '运行累积秒数', 5000);
     await click(main, '.focus-timer-toggle');
@@ -51,14 +51,22 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     await click(main, '.focus-timer-toggle');
     current = await state(main);
     assert.equal(current.isRunning, true); assert.equal(current.activeTaskId, rustId); assert.equal(current.activeRecordId, recordId);
-    await click(main, '.focus-timer-complete input');
+    await click(main, '.focus-timer-complete');
     current = await state(main);
     assert.equal(current.tasks.find((task) => task.id === rustId).completed, true);
-    assert.equal(current.isRunning, true); assert.equal(current.activeTaskId, rustId); assert.equal(current.activeRecordId, recordId);
+    assert.equal(current.isRunning, false); assert.equal(current.activeTaskId, rustId); assert.equal(current.activeRecordId, recordId);
+    const task = current.tasks.find((item) => item.id === rustId);
+    assert.equal(task.elapsedSeconds, task.targetMinutes * 60);
+    const credits = current.records.filter((record) => record.source === 'completion' && record.taskId === rustId);
+    assert.equal(credits.length, 1);
+    await click(main, '.focus-timer-complete');
+    assert.equal((await state(main)).records.filter((record) => record.source === 'completion' && record.taskId === rustId).length, 1);
+    await click(main, '.focus-timer-toggle');
+    assert.equal((await state(main)).isRunning, true);
     await click(main, '.focus-timer-toggle');
     await waitUntil(async () => !(await state(main)).isRunning, '最终暂停');
     assert.equal((await state(main)).isRunning, false);
-    return { taskId: rustId, recordId, completedWhileRunning: true };
+    return { taskId: rustId, recordId, completionPaused: true, creditSeconds: credits[0].durationSeconds };
   });
 
   await check('设置浅深色即时切换并在重载后保留', async () => {
@@ -110,9 +118,9 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     await fill(main, '#task-title', '保留未保存草稿 QA');
     await evaluate(main, 'window.__qaEditor=document.querySelector(".task-editor"); window.__qaTitle=document.querySelector("#task-title");');
     const before = await state(main);
-    await evaluate(main, '(async()=>{const {appearance}=await import("/src/lib/appearance.ts");appearance.setTheme("light");})()');
+    await evaluateModule(main, '/src/lib/appearance.ts', 'module.appearance.setTheme("light");');
     await viewport(main, 1180, 850);
-    await evaluate(main, '(async()=>{const {appearance}=await import("/src/lib/appearance.ts");appearance.setTheme("dark");})()');
+    await evaluateModule(main, '/src/lib/appearance.ts', 'module.appearance.setTheme("dark");');
     const details = await evaluate(main, '({sameDialog:window.__qaEditor===document.querySelector(".task-editor"),sameInput:window.__qaTitle===document.querySelector("#task-title"),value:document.querySelector("#task-title").value,theme:document.documentElement.dataset.theme,open:document.querySelector(".task-editor").open})');
     assert.equal(details.sameDialog, true); assert.equal(details.sameInput, true); assert.equal(details.value, '保留未保存草稿 QA'); assert.equal(details.theme, 'dark');
     assert.deepEqual((await state(main)).tasks, before.tasks);
@@ -143,18 +151,37 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     assert.equal(await evaluate(main, 'document.activeElement === document.querySelector(".sidebar-toggle")'), true);
     assert.equal(await evaluate(main, 'document.querySelector(".sidebar-scroll").hidden'), true);
     assert.deepEqual(await state(main), before);
+    await viewport(main, 1180, 850);
+    await screenshot(main, 'main-collapsed-dark-1180x850');
     return { cleanedPortal: true, escapedToToggle: true };
   });
 
   await check('长标题和125小时格式在最小窗口不挤掉操作与底栏', async () => {
     await expandSidebar(main); await viewport(main, 760, 640);
     const original = (await state(main)).tasks.find((task) => task.id === rustId);
-    await evaluate(main, `(async()=>{const {preview}=await import('/src/lib/preview-store.ts');const task=preview.current().tasks.find(t=>t.id===${JSON.stringify(rustId)});await preview.saveTask({...task,title:'阅读与整理计算机系统的长任务标题，检查完整操作与时钟布局',note:'保留用户备注并检查主区域的可用空间。',targetMinutes:7500},task.id);})()`);
+    await evaluateModule(main, '/src/lib/preview-store.ts', `const {preview}=module;const task=preview.current().tasks.find(t=>t.id===${JSON.stringify(rustId)});await preview.saveTask({...task,title:'阅读与整理计算机系统的长任务标题，检查完整操作与时钟布局',note:'保留用户备注并检查主区域的可用空间。',targetMinutes:7500},task.id);`);
     await waitDOM(main, 'document.querySelector(".flip-clock").getAttribute("aria-label").includes("124:") || document.querySelector(".flip-clock").getAttribute("aria-label").includes("125:")', '小时格式');
     const geometry = await evaluate(main, `(() => {const nodes=['.focus-timer-title','.flip-clock','.focus-timer-toggle','.focus-timer-complete','.focus-timer-progress','.focus-footer'];return nodes.map(selector=>({selector,rect:document.querySelector(selector).getBoundingClientRect().toJSON()}));})()`);
     for(const {selector,rect} of geometry) { assert.ok(rect.left>=280 && rect.right<=760,selector); assert.ok(rect.top>=60 && rect.bottom<=640,selector); }
     await screenshot(main,'main-long-clock-dark-760x640');
-    await evaluate(main, `(async()=>{const {preview}=await import('/src/lib/preview-store.ts');await preview.saveTask(${JSON.stringify(original)},${JSON.stringify(rustId)});})()`);
+    await evaluateModule(main, '/src/lib/preview-store.ts', `await module.preview.saveTask(${JSON.stringify(original)},${JSON.stringify(rustId)});`);
+    try {
+      // 同一已暂停任务临时缩短目标，检查超时圆环；不切换会话或增加学习记录。
+      await evaluateModule(main, '/src/lib/preview-store.ts', `await module.preview.saveTask({...${JSON.stringify(original)},targetMinutes:45},${JSON.stringify(rustId)});`);
+      await waitDOM(main, '!!document.querySelector(".focus-timer.is-overtime")', '超时圆环');
+      const ringProgress = await evaluate(main, 'Number(document.querySelector(".focus-timer-ring-value").getAttribute("stroke-dasharray").split(" ")[0])');
+      const expectedProgress = ((original.elapsedSeconds - 2700) % 2700) / 2700 * 100;
+      assert.ok(Math.abs(ringProgress - expectedProgress) < .00001, '超时圆环应使用真实已投入时间，相对45分钟目标循环增长');
+      await key(main, 'Escape');
+      await viewport(main, 1180, 850);
+      await screenshot(main, 'main-overtime-dark-1180x850');
+      await evaluateModule(main, '/src/lib/appearance.ts', 'module.appearance.setTheme("light");');
+      await screenshot(main, 'main-overtime-light-1180x850');
+    } finally {
+      await evaluateModule(main, '/src/lib/preview-store.ts', `await module.preview.saveTask(${JSON.stringify(original)},${JSON.stringify(rustId)});`);
+      await evaluateModule(main, '/src/lib/appearance.ts', 'module.appearance.setTheme("dark");');
+    }
+    assert.deepEqual((await state(main)).tasks.find((task) => task.id === rustId), original);
     return geometry;
   });
 
