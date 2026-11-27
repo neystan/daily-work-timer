@@ -1,0 +1,80 @@
+/* 居中计时与左侧任务栏共用原主题变量，不创建第二套计时或任务数据。 */
+body[data-layout] { height: 100dvh; min-height: 640px; min-width: 760px; display: flex; flex-direction: column; }
+body[data-layout] .preview-toolbar,
+body[data-layout] .app-header { flex-shrink: 0; }
+body[data-layout] .focus-page { position: relative; width: 100%; max-width: none; min-height: 0; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; padding: 0; }
+body[data-drawer="open"] .focus-page { grid-template-columns: 320px minmax(0, 1fr); }
+body[data-layout] .timer-workspace { grid-column: 1; grid-row: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; justify-content: center; padding: 32px; border: 0; container-type: inline-size; }
+body[data-layout][data-drawer="open"] .timer-workspace,
+body[data-layout][data-drawer="open"] .focus-work-footer,
+body[data-layout][data-drawer="open"] .focus-empty { grid-column: 2; }
+body[data-layout] .timer-workspace[hidden],
+body[data-layout] .focus-empty[hidden] { display: none; }
+body[data-layout] .timer-main { min-width: 0; width: 100%; display: flex; flex-direction: column; align-items: center; gap: 24px; }
+body[data-layout] .timer-context { width: 100%; max-width: 640px; text-align: center; }
+body[data-layout] .timer-title { font-size: 24px; line-height: 1.4; overflow-wrap: anywhere; }
+body[data-layout] .timer-description { margin-top: 6px; }
+body[data-layout] .timer-status { justify-content: center; margin-top: 8px; }
+body[data-layout] .clock-stage { min-width: 0; flex: 0 0 auto; display: grid; place-items: center; margin: 4px 0; }
+body[data-layout] .time-display { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+body[data-layout] #clock[data-effect] { --effect-width: min(480px, calc(100cqw - 32px)); --effect-size: min(148px, calc(var(--effect-width) / var(--effect-units))); flex: 0 0 auto; width: var(--effect-width); min-width: var(--effect-width); height: 1.25em; font-size: var(--effect-size); }
+body[data-layout] .timer-controls { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 24px; }
+body[data-layout] #timer-toggle { min-width: 120px; }
+body[data-layout] .complete-control { min-height: 44px; }
+body[data-layout] .timer-progress { align-self: center; width: min(100%, 480px); margin-top: 28px; }
+body[data-layout] .progress-values { margin-top: 8px; }
+body[data-layout] .focus-work-footer { grid-column: 1; grid-row: 2; margin: 0 32px; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 64px; border-top: 1px solid var(--border); }
+body[data-layout] .focus-footer-summary { display: flex; align-items: baseline; gap: 12px; color: var(--secondary); }
+body[data-layout] .focus-footer-summary strong { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+body[data-layout] .focus-empty { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; color: var(--secondary); }
+
+/* 左栏独立滚动；收起入口保留在左上角，累计与声音始终可用。 */
+body[data-layout] .other-tasks { grid-column: 1; grid-row: 1 / 3; min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); }
+body[data-layout] .other-tasks-bar { flex-shrink: 0; min-height: 64px; padding: 0 20px; display: flex; align-items: center; }
+body[data-layout] #other-tasks-toggle { min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 0; white-space: nowrap; color: var(--text); }
+body[data-layout] #other-tasks-toggle:hover { color: var(--accent); }
+body[data-layout] #other-tasks-count { color: var(--secondary); font-variant-numeric: tabular-nums; }
+body[data-layout] .disclosure-icon { width: 16px; height: 16px; transform: rotate(-90deg); }
+body[data-layout] #other-tasks-toggle[aria-expanded="true"] .disclosure-icon { transform: rotate(90deg); }
+body[data-drawer="closed"] .other-tasks { position: absolute; grid-column: 1 / -1; top: 12px; left: 20px; width: max-content; border: 0; }
+body[data-drawer="closed"] .other-tasks-bar { padding: 0; }
+body[data-layout] #task-drawer { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px 16px; }
+body[data-layout] #task-drawer[hidden] { display: none; }
+body[data-layout] .task-section { margin-top: 0; }
+body[data-layout] .task-toolbar { flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 8px; }
+body[data-layout] .filters { gap: 0; }
+body[data-layout] .filter { flex: 1; justify-content: center; gap: 6px; padding: 0 8px; }
+body[data-layout] .list-heading { display: none; }
+body[data-layout] .task-row { grid-template-columns: 24px minmax(0, 1fr) 32px; gap: 4px 8px; padding: 12px 4px; }
+body[data-layout] .row-complete { grid-column: 1; grid-row: 1; align-self: start; }
+body[data-layout] .task-name { grid-column: 2; grid-row: 1; }
+body[data-layout] .task-title-line { display: block; }
+body[data-layout] .task-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+body[data-layout] .task-note { display: none; }
+body[data-layout] .drag-button { grid-column: 1; grid-row: 2; }
+body[data-layout] .row-time { grid-column: 2; grid-row: 2; text-align: left; }
+body[data-layout] .row-play { grid-column: 3; grid-row: 2; }
+body[data-layout] .row-menu { grid-column: 3; grid-row: 1; }
+body[data-layout] .row-menu[open] { grid-column: 1 / -1; grid-row: 3; display: grid; grid-template-columns: minmax(0, 1fr) 32px; }
+body[data-layout] .row-menu[open] > summary { grid-column: 2; }
+body[data-layout] .menu-list { position: static; grid-column: 1 / -1; width: auto; margin: 4px 0; box-shadow: none; }
+
+@media (max-width: 1000px) {
+  body[data-drawer="open"] .focus-page { grid-template-columns: 280px minmax(0, 1fr); }
+  body[data-layout] .timer-workspace { padding-right: 24px; padding-left: 24px; }
+  body[data-layout] .focus-work-footer { flex-wrap: wrap; gap: 0; margin-right: 24px; margin-left: 24px; padding: 8px 0; }
+}
+
+@media (max-height: 760px) {
+  body[data-layout] .timer-main { gap: 16px; }
+  body[data-layout] .timer-title { font-size: 22px; }
+  body[data-layout] #clock[data-effect] { --effect-size: min(112px, calc(var(--effect-width) / var(--effect-units))); }
+  body[data-layout] .timer-progress { margin-top: 20px; }
+}
+
+@media (max-height: 680px) {
+  body[data-layout] .timer-workspace { padding-top: 32px; padding-bottom: 16px; }
+  body[data-layout] .timer-main { gap: 12px; }
+  body[data-layout] #clock[data-effect] { --effect-size: min(100px, calc(var(--effect-width) / var(--effect-units))); }
+  body[data-layout] .timer-progress { margin-top: 12px; }
+}

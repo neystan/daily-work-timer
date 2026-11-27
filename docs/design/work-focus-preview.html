@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>居中计时与左侧任务栏 · 每日工作计时器</title>
+  <style>
+    /* 主界面方向预览：中性表面、单一蓝色强调、全宽清单；不连接正式数据。 */
+    :root {
+      color-scheme: light;
+      --canvas: #f5f6f8;
+      --surface: #ffffff;
+      --subtle: #f4f5f7;
+      --hover: #f0f1f4;
+      --text: #22252c;
+      --secondary: #606671;
+      --border: #e1e4e9;
+      --accent: #245edb;
+      --accent-hover: #1c4fbf;
+      --on-accent: #ffffff;
+      --selected: #edf3ff;
+      --selected-border: #bdcff5;
+      --warning: #946000;
+      --danger: #ba303b;
+      --focus: #245edb;
+      --radius: 6px;
+      --control: 40px;
+      --gap: 8px;
+      --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      --digits: "Bahnschrift", "Segoe UI", sans-serif;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --canvas: #131416;
+      --surface: #1b1d21;
+      --subtle: #23262b;
+      --hover: #292c33;
+      --text: #eff0f3;
+      --secondary: #a5aab5;
+      --border: #35383f;
+      --accent: #92b6ff;
+      --accent-hover: #aec9ff;
+      --on-accent: #16233e;
+      --selected: #253146;
+      --selected-border: #445e89;
+      --warning: #efc477;
+      --danger: #ff929a;
+      --focus: #92b6ff;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; min-width: 360px; background: var(--surface); color: var(--text); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
+    h1, h2, p { margin: 0; }
+    button, input, summary { font: inherit; }
+    button { color: inherit; cursor: pointer; }
+    button, summary, a, input { -webkit-tap-highlight-color: transparent; }
+    button { border: 0; background: transparent; }
+    button:disabled { cursor: default; opacity: .5; }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+    input { accent-color: var(--accent); }
+    ::selection { color: var(--text); background: var(--selected-border); }
+    ::-webkit-scrollbar { width: 10px; height: 10px; }
+    ::-webkit-scrollbar-track { background: var(--surface); }
+    ::-webkit-scrollbar-thumb { border: 3px solid var(--surface); border-radius: 8px; background: var(--secondary); }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .icon { display: block; width: 18px; height: 18px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+    .preview-toolbar { min-height: 48px; padding: 8px 24px; display: flex; align-items: center; gap: 16px; background: var(--canvas); border-bottom: 1px solid var(--border); }
+    .preview-label { color: var(--secondary); font-size: 13px; white-space: nowrap; }
+    .preview-message { flex: 1; color: var(--secondary); font-size: 13px; }
+    .preview-theme { display: flex; align-items: center; gap: 4px; }
+    .preview-theme button, .reset-preview { min-height: 32px; padding: 4px 12px; border-radius: 4px; font-size: 13px; }
+    .preview-theme button[aria-pressed="true"] { background: var(--surface); color: var(--accent); }
+    .reset-preview { color: var(--secondary); }
+    .reset-preview:hover { background: var(--hover); }
+    .capture .preview-toolbar { display: none; }
+    .app-header { height: 60px; padding: 0 28px; display: flex; align-items: center; gap: 36px; border-bottom: 1px solid var(--border); }
+    .brand { display: flex; align-items: center; gap: 10px; white-space: nowrap; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+    .brand .icon { color: var(--accent); width: 24px; height: 24px; stroke-width: 1.6; }
+    .navigation { display: flex; align-self: stretch; gap: 8px; }
+    .nav-button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 76px; padding: 0 12px; color: var(--secondary); }
+    .nav-button:hover { color: var(--text); background: var(--subtle); }
+    .nav-button[aria-current="page"] { color: var(--text); font-weight: 600; }
+    .nav-button[aria-current="page"]::after { content: ""; position: absolute; bottom: 0; height: 3px; left: 18px; right: 18px; background: var(--accent); border-radius: 2px 2px 0 0; }
+    .header-actions { margin-left: auto; display: flex; align-items: center; gap: 20px; }
+    .header-date { color: var(--secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .plain-button { min-height: var(--control); display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 12px; border-radius: var(--radius); color: var(--secondary); white-space: nowrap; }
+    .plain-button:hover { background: var(--hover); color: var(--text); }
+    main { max-width: 1216px; margin: 0 auto; padding: 32px; }
+    .timer-workspace { padding: 4px 0 28px; border-bottom: 1px solid var(--border); }
+    .timer-main { display: grid; grid-template-columns: minmax(0, 1fr) auto 140px; gap: 36px; align-items: center; }
+    .timer-context { min-width: 0; }
+    .timer-title { font-size: 20px; font-weight: 600; line-height: 1.45; letter-spacing: -.02em; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    .timer-description { margin-top: 8px; color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .timer-description:empty { display: none; }
+    .timer-status { display: flex; align-items: center; gap: 7px; margin-top: 16px; color: var(--secondary); }
+    .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--secondary); }
+    .is-running .status-dot { background: var(--accent); }
+    .is-running .timer-status { color: var(--accent); }
+    .time-display { display: flex; align-items: baseline; gap: 12px; }
+    .time-caption { color: var(--secondary); white-space: nowrap; }
+    .clock { min-width: 202px; text-align: right; font: 64px/1.05 var(--digits); letter-spacing: -.025em; font-variant-numeric: tabular-nums; font-weight: 400; }
+    .clock.is-long { font-size: 48px; }
+    .is-overtime .clock, .is-overtime .time-caption { color: var(--warning); }
+    .timer-controls { display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+    .primary-button { display: inline-flex; min-height: 44px; justify-content: center; align-items: center; gap: 8px; padding: 0 16px; background: var(--accent); color: var(--on-accent); border-radius: var(--radius); font-weight: 600; white-space: nowrap; transition: background 120ms ease-out; }
+    .primary-button:hover:not(:disabled) { background: var(--accent-hover); }
+    .primary-button:active:not(:disabled) { transform: translateY(1px); }
+    .complete-control { display: inline-flex; justify-content: center; align-items: center; min-height: 28px; gap: 8px; cursor: pointer; color: var(--secondary); }
+    .complete-control input { width: 16px; height: 16px; margin: 0; cursor: pointer; }
+    .timer-progress { margin-top: 24px; }
+    .progress-track { height: 3px; background: var(--border); overflow: hidden; border-radius: 2px; }
+    .progress-value { display: block; height: 100%; width: 40%; background: var(--accent); }
+    .is-overtime .progress-value { background: var(--warning); }
+    .progress-values { margin-top: 10px; display: flex; justify-content: space-between; gap: 16px; color: var(--secondary); font-variant-numeric: tabular-nums; }
+    .progress-values b { color: var(--text); font-weight: 500; }
+    .task-section { margin-top: 28px; }
+    .task-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+    .filters { display: flex; align-items: center; gap: 4px; }
+    .filter { min-height: 40px; padding: 0 12px; display: inline-flex; align-items: center; gap: 8px; color: var(--secondary); border-radius: var(--radius); }
+    .filter[aria-pressed="true"] { color: var(--text); background: var(--subtle); font-weight: 600; }
+    .filter:hover { background: var(--hover); color: var(--text); }
+    .filter-count { color: var(--secondary); font-size: 13px; font-variant-numeric: tabular-nums; font-weight: 400; }
+    .new-task { min-height: 40px; font-weight: 500; }
+    .row-grid { display: grid; grid-template-columns: 24px 24px minmax(0, 1fr) 148px 40px 36px; gap: 12px; align-items: center; }
+    .list-heading { min-height: 40px; padding: 8px 12px; color: var(--secondary); font-size: 13px; border-bottom: 1px solid var(--border); }
+    .list-heading .name-column { grid-column: 3; }
+    .time-column { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .list-heading .time-column { grid-column: 4; }
+    .list-heading .action-column { grid-column: 5 / 7; text-align: right; padding-right: 4px; }
+    .task-list { list-style: none; margin: 0; padding: 0; }
+    .task-row { position: relative; min-height: 72px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    .task-row:hover { background: var(--subtle); }
+    .task-row.selected { background: var(--selected); }
+    .task-row.drop-target { outline: 1px solid var(--accent); outline-offset: -1px; }
+    .icon-button { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; color: var(--secondary); border-radius: var(--radius); }
+    .icon-button:hover:not(:disabled) { color: var(--text); background: var(--hover); }
+    .drag-button { width: 24px; cursor: grab; }
+    .drag-button:active { cursor: grabbing; }
+    .row-complete { display: flex; align-items: center; justify-content: center; min-height: 40px; }
+    .row-complete input { width: 17px; height: 17px; margin: 0; cursor: pointer; }
+    .task-name { min-width: 0; padding: 0; text-align: left; display: block; width: 100%; }
+    .task-title-line { display: flex; align-items: center; gap: 12px; }
+    .task-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+    .row-running { color: var(--accent); font-size: 13px; flex-shrink: 0; white-space: nowrap; }
+    .task-details { display: block; color: var(--secondary); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .task-note { margin-left: 12px; }
+    .task-row.completed .task-title { color: var(--secondary); }
+    .row-time { font-size: 14px; }
+    .row-target { color: var(--secondary); }
+    .row-overtime { color: var(--warning); }
+    .row-play.active { color: var(--accent); }
+    .row-menu { position: relative; }
+    .row-menu summary { list-style: none; cursor: pointer; }
+    .row-menu summary::-webkit-details-marker { display: none; }
+    .menu-list { position: absolute; z-index: 2; right: 0; top: 40px; width: 144px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 8px 24px #00000018; }
+    .menu-list button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 12px; text-align: left; border-radius: 4px; }
+    .menu-list button:hover { background: var(--hover); }
+    .menu-list .delete { color: var(--danger); }
+    .empty-state { padding: 48px 24px; text-align: center; color: var(--secondary); border-bottom: 1px solid var(--border); }
+    .empty-state button { margin-top: 16px; }
+    .day-summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 20px; min-height: 40px; }
+    .today-total { color: var(--secondary); display: flex; align-items: baseline; gap: 12px; }
+    .today-total strong { color: var(--text); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .sound-button { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 8px; border-radius: var(--radius); color: var(--secondary); }
+    .sound-button:hover { color: var(--text); background: var(--hover); }
+    @media (max-width: 900px) {
+      .app-header { padding: 0 24px; gap: 20px; }
+      .nav-button { min-width: 64px; padding: 0 8px; }
+      .header-date { display: none; }
+      main { padding: 28px 24px; }
+      .timer-main { grid-template-columns: minmax(0, 1fr) auto 116px; gap: 24px; }
+      .clock { font-size: 56px; min-width: 174px; }
+      .clock.is-long { font-size: 40px; }
+      .time-display { gap: 10px; }
+      .row-grid { grid-template-columns: 24px 24px minmax(0, 1fr) 128px 36px 32px; gap: 8px; }
+      .task-note { display: none; }
+    }
+    @media (max-width: 620px) {
+      .app-header { padding: 0 16px; gap: 12px; }
+      .brand span { display: none; }
+      .navigation { gap: 0; }
+      .header-actions { gap: 0; }
+      .header-actions .plain-button { padding: 0 8px; }
+      .header-actions .plain-button span { display: none; }
+      main { padding: 24px 16px; }
+      .timer-main { grid-template-columns: minmax(0, 1fr) 120px; gap: 20px 16px; }
+      .timer-context { grid-column: 1 / -1; }
+      .timer-title { font-size: 18px; }
+      .timer-status { margin-top: 8px; }
+      .time-display { grid-column: 1; justify-content: flex-start; }
+      .clock { min-width: auto; text-align: left; }
+      .timer-controls { grid-column: 2; }
+      .row-grid { grid-template-columns: 20px minmax(0, 1fr) 106px 32px 28px; gap: 6px; }
+      .drag-button { display: none; }
+      .list-heading .name-column { grid-column: 2; }
+      .list-heading .time-column { grid-column: 3; }
+      .list-heading .action-column { grid-column: 4 / 6; }
+      .row-running { display: none; }
+      .filter { padding: 0 8px; gap: 5px; }
+      .new-task { padding: 0 10px; }
+      .preview-toolbar { padding: 8px 12px; gap: 8px; flex-wrap: wrap; }
+      .preview-message { display: none; }
+      .preview-theme { margin-left: auto; }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+    .preview-toolbar { flex-wrap: wrap; }
+    .preview-effects { display: flex; align-items: center; gap: 4px; }
+    .preview-effects button { min-height: 34px; padding: 4px 10px; border-radius: 4px; color: var(--secondary); }
+    .preview-effects button[aria-pressed="true"] { background: var(--surface); color: var(--accent); font-weight: 600; }
+    .preview-effects button:hover { color: var(--text); background: var(--hover); }
+    .preview-actions { display: flex; gap: 4px; }
+    @media (max-width: 900px) { .preview-theme { margin-left: auto; } }
+  </style>
+  <link rel="stylesheet" href="./countdown-effects.css">
+  <link rel="stylesheet" href="./work-focus-layouts.css">
+</head>
+<body>
+  <svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="m3 6 1 1 2-2M9 6h12M3 12h3M9 12h12M3 18h3M9 18h12"/></symbol>
+      <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.3 7M3 4v7h7M12 7v5l3 2"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1M5.6 18.4l2.1-2.1m8.6-8.6 2.1-2.1"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></symbol>
+      <symbol id="i-window" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18m-8 4h5v4h-5z"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+      <symbol id="i-grip" viewBox="0 0 24 24"><path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01" stroke-width="3"/></symbol>
+      <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+      <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM16 9l5 6m0-6-5 6"/></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="m16 4 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></symbol>
+      <symbol id="i-delete" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+    </defs>
+  </svg>
+  <div class="preview-toolbar" aria-label="预览工具，不属于应用界面">
+    <span class="preview-label">居中计时预览 · 示例数据</span>
+    <span class="preview-message" id="preview-message" role="status"></span>
+    <div class="preview-actions"><button class="reset-preview" id="demo-change">跳秒</button><button class="reset-preview" id="demo-minute">跨分钟</button><button class="reset-preview" id="reset-preview">还原</button></div>
+    <div class="preview-theme" aria-label="预览主题"><button data-theme-choice="light" aria-pressed="true">浅色</button><button data-theme-choice="dark" aria-pressed="false">深色</button></div>
+  </div>
+  <header class="app-header">
+    <div class="brand"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>每日工作计时器</span></div>
+    <nav class="navigation" aria-label="主导航">
+      <button class="nav-button" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>计时</button>
+      <button class="nav-button" data-preview="记录页将在主界面方向确认后设计。"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>记录</button>
+      <button class="nav-button" data-preview="设置页将在确认后设计，外观切换放在设置中。"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>设置</button>
+    </nav>
+    <div class="header-actions"><span class="header-date">11月27日 周五</span><button class="plain-button" data-preview="此处保留桌面小窗入口，预览不会打开原生窗口。"><svg class="icon" aria-hidden="true"><use href="#i-window"/></svg><span>桌面小窗</span></button></div>
+  </header>
+  <main class="focus-page">
+    <h1 class="sr-only">当前任务计时</h1>
+    <section class="timer-workspace is-running" id="timer-workspace" aria-label="当前任务计时">
+      <div class="timer-main">
+        <div class="timer-context"><h2 class="timer-title" id="timer-title"></h2><p class="timer-description" id="timer-description"></p><div class="timer-status"><span class="status-dot" aria-hidden="true"></span><span id="timer-status">计时中</span></div></div>
+        <div class="clock-stage">
+          <div class="time-display"><span class="time-caption" id="time-caption">剩余</span><span class="clock" id="clock">26:36</span></div>
+        </div>
+        <div class="timer-controls"><button class="primary-button" id="timer-toggle"></button><label class="complete-control" title="完成标记不影响计时"><input type="checkbox" id="timer-complete"><span>已完成</span></label></div>
+      </div>
+      <div class="timer-progress"><div class="progress-track" role="progressbar" aria-label="当前周期学习进度" id="progress-track"><span class="progress-value" id="progress-value"></span></div><div class="progress-values"><span>已投入 <b id="spent-time">18:24</b></span><span id="target-time">目标 45 分钟</span></div></div>
+    </section>
+    <section class="focus-empty" id="focus-empty" hidden aria-label="暂无任务"><p>暂无任务</p><button class="primary-button" data-preview="新建任务入口保留，表单将在确认后设计。">新建任务</button></section>
+    <aside class="other-tasks" id="other-tasks" aria-label="任务">
+      <header class="other-tasks-bar">
+        <button class="other-tasks-toggle" id="other-tasks-toggle" aria-expanded="false" aria-controls="task-drawer"><svg class="icon disclosure-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg><span>任务</span><span id="other-tasks-count">5</span></button>
+      </header>
+      <div id="task-drawer" hidden>
+      <section class="task-section" aria-label="任务清单">
+      <div class="task-toolbar"><div class="filters" role="group" aria-label="任务筛选"><button class="filter" data-filter="all" aria-pressed="true">全部<span class="filter-count" id="all-count">5</span></button><button class="filter" data-filter="pending" aria-pressed="false">未完成<span class="filter-count" id="pending-count">4</span></button><button class="filter" data-filter="completed" aria-pressed="false">已完成<span class="filter-count" id="completed-count">1</span></button></div><button class="primary-button new-task" data-preview="新建任务入口保留，表单将在确认后设计。"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建任务</button></div>
+      <div class="list-heading row-grid" aria-hidden="true"><span class="name-column">任务</span><span class="time-column">已用 / 目标</span><span class="action-column">操作</span></div>
+      <ul class="task-list" id="task-list"></ul>
+      <div class="empty-state" id="empty-state" hidden></div>
+      </section>
+      </div>
+    </aside>
+    <footer class="focus-work-footer"><div class="focus-footer-summary"><span>今日累计</span><strong id="focus-today">01:18:24</strong></div><button class="sound-button" id="sound-toggle" aria-pressed="true"></button></footer>
+  </main>
+  <script src="./countdown-effects.js"></script>
+  <script>
+    const parameters = new URLSearchParams(location.search);
+    const demo = parameters.get('demo');
+    if (demo) {
+      const [, theme = 'light', scene] = demo.split('-');
+      parameters.set('theme', theme);
+      parameters.set('freeze', '1');
+      if (scene === 'sidebar') parameters.set('sidebar', 'open');
+      else if (scene) parameters.set('state', scene);
+    }
+    let drawerExpanded = parameters.get('sidebar') === 'open';
+    const originalTasks = [
+      { id: 'reading', title: '阅读《深入理解计算机系统》', cycle: '每日', note: '第三章 · 程序的机器级表示', minutes: 45, seconds: 1104, completed: false, available: true },
+      { id: 'rust', title: 'Rust 异步编程练习', cycle: '每 3 天', note: '实现一个并发文件读取器', minutes: 60, seconds: 720, completed: false, available: true },
+      { id: 'requirements', title: '整理工作计时器的需求与边界场景', cycle: '每周', note: '补充验收清单', minutes: 90, seconds: 2820, completed: false, available: true },
+      { id: 'notes', title: '整理学习笔记', cycle: '每日', note: '', minutes: 20, seconds: 1320, completed: true, available: true },
+      { id: 'next', title: '准备周末阅读清单', cycle: '永久累计', note: '', minutes: 30, seconds: 0, completed: false, available: false }
+    ];
+    let tasks = structuredClone(originalTasks);
+    let activeId = 'reading';
+    let selectedId = 'reading';
+    let running = true;
+    let filter = 'all';
+    let sound = true;
+    let today = 4704;
+    let draggedId = null;
+    let timer = null;
+
+    // 生成统一线条图标，预览不加载外部字体或图标网络资源。
+    function icon(name) {
+      return `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+    }
+
+    // 将示例文字转义，避免任务名进入动态标记时被解释为HTML。
+    function escapeText(value) {
+      return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+    }
+
+    // 使用稳定的数字格式；超过一小时保留小时位。
+    function formatTime(seconds, forceHours = false) {
+      const total = Math.max(0, Math.floor(seconds));
+      const hours = Math.floor(total / 3600);
+      const minutes = String(Math.floor(total / 60) % 60).padStart(2, '0');
+      const remainder = String(total % 60).padStart(2, '0');
+      return hours || forceHours ? `${String(hours).padStart(2, '0')}:${minutes}:${remainder}` : `${minutes}:${remainder}`;
+    }
+
+    // 始终展示当前会话；删除当前任务后使用下一项，但不自动开始计时。
+    function currentTask() {
+      const focusedId = activeId ?? selectedId;
+      return tasks.find((task) => task.id === focusedId) ?? tasks[0];
+    }
+
+    // 只更新数字与状态，不在每秒重建整份清单或打断键盘焦点。
+    function renderTimer() {
+      const task = currentTask();
+      const section = document.getElementById('timer-workspace');
+      section.hidden = !task;
+      document.getElementById('focus-empty').hidden = Boolean(task);
+      if (!task) return;
+      const isRunning = running && activeId === task.id;
+      const remaining = task.minutes * 60 - task.seconds;
+      const displayed = formatTime(Math.abs(remaining));
+      section.classList.toggle('is-running', isRunning);
+      section.classList.toggle('is-overtime', remaining < 0);
+      document.getElementById('timer-title').textContent = task.title;
+      document.getElementById('timer-title').title = task.title;
+      document.getElementById('timer-description').textContent = task.cycle + (task.note ? ` · ${task.note}` : '');
+      document.getElementById('timer-status').textContent = !task.available ? '未到开始时间' : isRunning ? '计时中' : task.seconds ? '已暂停' : '未开始';
+      document.getElementById('time-caption').textContent = remaining < 0 ? '超时' : '剩余';
+      const clock = document.getElementById('clock');
+      window.CountdownEffects.render(displayed);
+      clock.classList.toggle('is-long', displayed.length > 5);
+      const action = document.getElementById('timer-toggle');
+      action.innerHTML = icon(isRunning ? 'pause' : 'play') + (isRunning ? '暂停计时' : task.seconds ? '继续计时' : '开始计时');
+      action.disabled = !task.available && !isRunning;
+      document.getElementById('timer-complete').checked = task.completed;
+      document.getElementById('spent-time').textContent = formatTime(task.seconds);
+      document.getElementById('target-time').textContent = `目标 ${task.minutes} 分钟`;
+      const percentage = Math.min(100, task.seconds / (task.minutes * 60) * 100);
+      document.getElementById('progress-value').style.width = `${percentage}%`;
+      document.getElementById('progress-track').setAttribute('aria-valuenow', Math.round(percentage));
+      document.getElementById('progress-track').setAttribute('aria-valuetext', `已投入 ${formatTime(task.seconds)}，目标 ${task.minutes} 分钟`);
+      document.getElementById('focus-today').textContent = formatTime(today, true);
+      const rowTime = document.querySelector(`[data-time="${task.id}"]`);
+      if (rowTime) rowTime.textContent = formatTime(task.seconds);
+    }
+
+    // 在筛选或操作后绘制任务行，保留完成与计时相互独立的业务含义。
+    function renderTasks() {
+      const scopedTasks = tasks;
+      const completed = scopedTasks.filter((task) => task.completed).length;
+      document.getElementById('all-count').textContent = scopedTasks.length;
+      document.getElementById('pending-count').textContent = scopedTasks.length - completed;
+      document.getElementById('completed-count').textContent = completed;
+      const visible = scopedTasks.filter((task) => filter === 'all' || (filter === 'completed' ? task.completed : !task.completed));
+      document.getElementById('task-list').innerHTML = visible.map((task) => {
+        const isRunning = running && activeId === task.id;
+        return `<li class="task-row row-grid${currentTask()?.id === task.id ? ' selected' : ''}${task.completed ? ' completed' : ''}" data-row="${task.id}">
+          <button class="icon-button drag-button" draggable="true" data-drag="${task.id}" aria-label="拖动排序 ${escapeText(task.title)}" title="拖动排序">${icon('grip')}</button>
+          <label class="row-complete" title="完成标记不影响计时"><input type="checkbox" data-complete="${task.id}" aria-label="${task.completed ? '取消完成' : '标记完成'} ${escapeText(task.title)}" ${task.completed ? 'checked' : ''}></label>
+          <div class="task-name"><span class="task-title-line"><span class="task-title" title="${escapeText(task.title)}">${escapeText(task.title)}</span>${isRunning ? '<span class="row-running">计时中</span>' : ''}</span><span class="task-details">${task.available ? task.cycle : '11月28日开始'}${task.note ? `<span class="task-note">${escapeText(task.note)}</span>` : ''}</span></div>
+          <div class="time-column row-time${task.seconds > task.minutes * 60 ? ' row-overtime' : ''}"><span data-time="${task.id}">${formatTime(task.seconds)}</span><span class="row-target"> / ${formatTime(task.minutes * 60)}</span></div>
+          <button class="icon-button row-play${isRunning ? ' active' : ''}" data-toggle="${task.id}" aria-label="${isRunning ? '暂停' : '开始'} ${escapeText(task.title)}" ${!task.available && !isRunning ? 'disabled' : ''}>${icon(isRunning ? 'pause' : 'play')}</button>
+          <details class="row-menu"><summary class="icon-button" aria-label="更多操作 ${escapeText(task.title)}">${icon('more')}</summary><div class="menu-list"><button data-preview="编辑入口保留，表单将在主界面方向确认后设计。">${icon('edit')}编辑</button><button class="delete" data-delete="${task.id}">${icon('delete')}删除</button></div></details>
+        </li>`;
+      }).join('');
+      const empty = document.getElementById('empty-state');
+      empty.hidden = visible.length > 0;
+      empty.innerHTML = `<p>${filter === 'completed' ? '暂无已完成任务' : filter === 'pending' ? '暂无未完成任务' : '暂无任务'}</p><button class="plain-button" data-filter="all">查看全部</button>`;
+      document.querySelectorAll('[data-filter]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.filter === filter)));
+      renderTimer();
+      syncWorkView();
+    }
+
+    // 切换预览主题仅使用独立键，不读取或覆盖应用的业务偏好。
+    function setTheme(theme) {
+      const chosen = theme === 'dark' ? 'dark' : 'light';
+      document.documentElement.dataset.theme = chosen;
+      document.querySelectorAll('[data-theme-choice]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.themeChoice === chosen)));
+      try { localStorage.setItem('daily-timer-redesign-preview-theme', chosen); } catch { /* 无存储权限时仍可临时预览。 */ }
+    }
+
+    // 演示暂停或切换任务；真实记录逻辑仍由正式应用负责。
+    function toggleTask(id) {
+      const task = tasks.find((item) => item.id === id);
+      if (!task || (!task.available && !(running && activeId === id))) return;
+      if (activeId === id && running) { running = false; window.CountdownEffects.pause(); }
+      else {
+        activeId = id;
+        selectedId = id;
+        running = true;
+        drawerExpanded = false;
+      }
+      renderTasks();
+      scheduleTimer();
+      document.getElementById('timer-toggle').focus();
+    }
+
+    // 页面可见且运行时才安排一次数字更新，避免隐藏预览持续刷新。
+    function scheduleTimer() {
+      clearTimeout(timer);
+      if (running && !document.hidden) timer = setTimeout(advanceTimer, 1000);
+    }
+
+    // 示例计时仅修改内存数据，暂停和完成操作不会触及真实数据库。
+    function advanceTimer() {
+      const task = tasks.find((item) => item.id === activeId);
+      if (running && task) { task.seconds += 1; today += 1; renderTimer(); }
+      scheduleTimer();
+    }
+
+    // 未扩展的页面入口在预览工具栏解释，不把开发说明放入产品画布。
+    function announcePreview(message) {
+      document.getElementById('preview-message').textContent = message;
+      document.querySelectorAll('.row-menu[open]').forEach((menu) => menu.open = false);
+    }
+
+    // 统一处理示例交互；没有网络请求、文件操作或真实任务保存。
+    function handleClick(event) {
+      const button = event.target.closest('button');
+      if (!button) return;
+      if (button.id === 'other-tasks-toggle') { drawerExpanded = !drawerExpanded; syncWorkView(); }
+      else if (button.id === 'demo-change') demonstrateSecond();
+      else if (button.id === 'demo-minute') demonstrateMinute();
+      else if (button.dataset.themeChoice) setTheme(button.dataset.themeChoice);
+      else if (button.dataset.filter) { filter = button.dataset.filter; renderTasks(); }
+      else if (button.dataset.toggle) toggleTask(button.dataset.toggle);
+      else if (button.id === 'timer-toggle') toggleTask(currentTask()?.id);
+      else if (button.dataset.preview) announcePreview(button.dataset.preview);
+      else if (button.dataset.delete) {
+        const task = tasks.find((item) => item.id === button.dataset.delete);
+        if (!confirm(`删除“${task.title}”？相关记录也将删除，无法撤销。此处只修改示例。`)) return;
+        tasks = tasks.filter((item) => item.id !== task.id);
+        if (activeId === task.id) { running = false; activeId = null; }
+        if (selectedId === task.id) selectedId = tasks[0]?.id;
+        renderTasks();
+        scheduleTimer();
+      } else if (button.id === 'sound-toggle') {
+        sound = !sound;
+        renderSound();
+      } else if (button.id === 'reset-preview') resetPreview();
+    }
+
+    // 完成只是标记，即使勾选活动任务也保持当前计时。
+    function handleComplete(event) {
+      const input = event.target;
+      const id = input.id === 'timer-complete' ? currentTask()?.id : input.dataset.complete;
+      const task = tasks.find((item) => item.id === id);
+      if (task) { task.completed = input.checked; renderTasks(); }
+    }
+
+    // 更新原有声音开关的演示状态，不自动播放声音。
+    function renderSound() {
+      const button = document.getElementById('sound-toggle');
+      button.setAttribute('aria-pressed', String(sound));
+      button.innerHTML = icon(sound ? 'volume' : 'mute') + (sound ? '声音提醒已开启' : '声音提醒已关闭');
+    }
+
+    // 恢复可重复比较的初始样例，预览主题保留。
+    function resetPreview() {
+      tasks = structuredClone(originalTasks);
+      activeId = selectedId = 'reading';
+      running = true;
+      drawerExpanded = false;
+      filter = 'all';
+      today = 4704;
+      sound = true;
+      announcePreview('');
+      renderTasks();
+      renderSound();
+      scheduleTimer();
+    }
+
+    // 记录拖动来源，任务重排只影响当前预览。
+    function handleDragStart(event) {
+      draggedId = event.target.closest('[data-drag]')?.dataset.drag ?? null;
+      if (draggedId) { event.dataTransfer.setData('text/plain', draggedId); event.dataTransfer.effectAllowed = 'move'; }
+    }
+
+    // 为有效任务行显示完整边界，避免仅靠一条侧边色条提示落点。
+    function handleDragOver(event) {
+      const row = event.target.closest('[data-row]');
+      if (!draggedId || !row) return;
+      event.preventDefault();
+      document.querySelectorAll('.drop-target').forEach((item) => item.classList.remove('drop-target'));
+      row.classList.add('drop-target');
+    }
+
+    // 按落点重排示例，沿用按任务ID识别而非名称识别的规则。
+    function handleDrop(event) {
+      const target = event.target.closest('[data-row]')?.dataset.row;
+      if (!draggedId || !target) return;
+      event.preventDefault();
+      const from = tasks.findIndex((task) => task.id === draggedId);
+      const to = tasks.findIndex((task) => task.id === target);
+      if (from >= 0 && to >= 0) tasks.splice(to, 0, tasks.splice(from, 1)[0]);
+      draggedId = null;
+      renderTasks();
+    }
+
+    // 拖动取消后清除预览中的临时落点状态。
+    function handleDragEnd() {
+      draggedId = null;
+      document.querySelectorAll('.drop-target').forEach((item) => item.classList.remove('drop-target'));
+    }
+
+    // 只有计时主界面；侧栏显隐不会改变当前会话或计时状态。
+    function syncWorkView() {
+      document.body.dataset.view = 'work';
+      document.body.dataset.drawer = drawerExpanded ? 'open' : 'closed';
+      const expanded = drawerExpanded;
+      document.getElementById('task-drawer').hidden = !expanded;
+      document.getElementById('other-tasks-toggle').setAttribute('aria-expanded', String(expanded));
+      document.getElementById('other-tasks-count').textContent = tasks.length;
+    }
+
+    // Escape 收起任务栏并恢复到入口，关闭侧栏不改变计时或当前任务。
+    function handleSidebarKey(event) {
+      if (event.key !== 'Escape' || !drawerExpanded) return;
+      drawerExpanded = false;
+      syncWorkView();
+      document.getElementById('other-tasks-toggle').focus();
+    }
+
+    // 手动前进一秒，方便在固定截图场景观察数字变化。
+    function demonstrateSecond() {
+      const task = currentTask();
+      if (!task) return;
+      task.seconds += 1;
+      today += 1;
+      renderTimer();
+    }
+
+    // 将示例设到一分钟边界之前，随后可点跳秒或继续等待查看借位。
+    function demonstrateMinute() {
+      const task = currentTask();
+      if (!task) return;
+      task.seconds = task.minutes * 60 - 60;
+      renderTimer();
+      window.CountdownEffects.render('01:00', { animate: false });
+    }
+
+    document.addEventListener('click', handleClick);
+    document.addEventListener('keydown', handleSidebarKey);
+    document.addEventListener('change', handleComplete);
+    document.addEventListener('dragstart', handleDragStart);
+    document.addEventListener('dragover', handleDragOver);
+    document.addEventListener('drop', handleDrop);
+    document.addEventListener('dragend', handleDragEnd);
+    document.addEventListener('visibilitychange', scheduleTimer);
+    document.documentElement.classList.toggle('capture', parameters.get('capture') === '1');
+    let savedTheme = 'light';
+    try { savedTheme = localStorage.getItem('daily-timer-redesign-preview-theme') || 'light'; } catch { /* 初次预览使用浅色。 */ }
+    setTheme(parameters.get('theme') || savedTheme);
+    window.CountdownEffects.setStyle('flip');
+    document.body.dataset.layout = 'center';
+    if (parameters.get('state') === 'empty') tasks = [];
+    if (parameters.get('state') === 'paused') running = false;
+    if (parameters.get('state') === 'overtime') tasks[0].seconds = tasks[0].minutes * 60 + 634;
+    renderTasks();
+    renderSound();
+    // 截图保持同一示例时点；正常打开时允许演示计时。
+    if (parameters.get('capture') !== '1' && parameters.get('freeze') !== '1') scheduleTimer();
+  </script>
+</body>
+</html>
