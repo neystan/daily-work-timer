@@ -1,0 +1,152 @@
+/* 三个方案共用固定的计时宽度，主题颜色全部继承主预览的语义变量。 */
+#clock[data-effect] {
+  --effect-width: 248px;
+  --effect-size: min(64px, calc(var(--effect-width) / var(--effect-units)));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 var(--effect-width);
+  width: var(--effect-width);
+  min-width: var(--effect-width);
+  height: 82px;
+  text-align: center;
+  font-family: var(--digits);
+  font-size: var(--effect-size);
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+#clock[data-effect] .effect-digit {
+  position: relative;
+  display: inline-block;
+  flex: 0 0 .7em;
+  width: .7em;
+  height: 1.18em;
+  vertical-align: middle;
+  font-variant-numeric: tabular-nums;
+  isolation: isolate;
+}
+
+#clock[data-effect] .effect-separator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 .29em;
+  width: .29em;
+  height: 1.18em;
+  padding-bottom: .09em;
+  color: var(--secondary);
+}
+
+/* 机械翻页保留细铰链与裁切半片，只让变化的字符翻动。 */
+#clock[data-effect="flip"] .effect-digit {
+  perspective: 420px;
+  border-radius: 4px;
+}
+
+#clock[data-effect="flip"] .effect-digit::after {
+  content: "";
+  position: absolute;
+  z-index: 5;
+  inset: calc(50% - .5px) 1px auto;
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.effect-half {
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  height: 50%;
+  overflow: hidden;
+  background: var(--subtle);
+  backface-visibility: hidden;
+}
+
+.effect-half-top {
+  top: 0;
+  border-radius: 4px 4px 0 0;
+  transform-origin: 50% 100%;
+}
+
+.effect-half-bottom {
+  bottom: 0;
+  border-radius: 0 0 4px 4px;
+  transform-origin: 50% 0;
+}
+
+.effect-glyph {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 200%;
+  padding-top: .035em;
+}
+
+.effect-half-bottom .effect-glyph { top: -100%; }
+.effect-flip-old, .effect-flip-next { z-index: 3; }
+.effect-flip-next { transform: rotateX(90deg); }
+.is-changing .effect-flip-old, .is-changing .effect-flip-next { will-change: transform, opacity; }
+
+/* 滚轮以清晰的字形与上下裁口表达位移，不添加会移动的布局尺寸。 */
+#clock[data-effect="roll"] .effect-digit {
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+#clock[data-effect="roll"] .effect-digit:first-child { border-radius: 4px 0 0 4px; }
+#clock[data-effect="roll"] .effect-digit:last-child { border-radius: 0 4px 4px 0; }
+
+.effect-roll-glyph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding-top: .035em;
+  background: var(--subtle);
+}
+
+.effect-roll-rail {
+  display: flex;
+  flex-direction: column;
+  height: 200%;
+}
+
+.effect-roll-rail .effect-roll-glyph { flex: 0 0 50%; height: 50%; }
+.is-changing .effect-roll-rail { will-change: transform; }
+
+/* 数码管以七个独立几何段转换字形，保持关闭的轮廓安静可辨。 */
+#clock[data-effect="segment"] .effect-digit {
+  height: 1.1em;
+  padding: .06em .055em;
+}
+
+.effect-segment-svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.effect-segment { fill: currentColor; transform-box: fill-box; transform-origin: center; }
+.effect-segment[data-on="true"] { opacity: 1; transform: scale(1); }
+.effect-segment[data-on="false"] { opacity: .075; transform: scale(.92); }
+
+@media (max-width: 900px) {
+  #clock[data-effect] { --effect-width: 218px; }
+}
+
+@media (max-width: 760px) {
+  #clock[data-effect] { --effect-width: 174px; height: 70px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #clock[data-effect] *, #clock[data-effect] *::before, #clock[data-effect] *::after {
+    animation: none !important;
+    transition: none !important;
+    will-change: auto !important;
+  }
+}
