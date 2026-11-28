@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-step-motion"
+description = "Enables the native_step_motion command without any pre-configured scope."
+commands.allow = ["native_step_motion"]
+
+[[permission]]
+identifier = "deny-native-step-motion"
+description = "Denies the native_step_motion command without any pre-configured scope."
+commands.deny = ["native_step_motion"]

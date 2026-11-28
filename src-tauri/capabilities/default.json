@@ -6,6 +6,10 @@
   "permissions": [
     "allow-native-open-timer",
     "allow-native-open-main",
+    "allow-native-present-mode",
+    "allow-native-begin-motion",
+    "allow-native-step-motion",
+    "allow-native-finish-motion",
     "allow-native-set-pinned",
     "allow-native-set-immersive",
     "allow-native-set-widget-layout",

@@ -14,15 +14,16 @@
     pinned: boolean;
     pending?: boolean;
     native?: boolean;
+    layoutEnabled?: boolean;
     error?: string;
     ontoggle: () => void;
     onpin: () => void;
     onopen: () => void;
-    onlayout?: (size: WidgetSize & { expanded: boolean }) => Promise<void>;
+    onlayout?: (size: WidgetSize & { expanded: boolean; immediate?: boolean }) => Promise<void>;
     onresize?: (edge: WidgetEdge) => Promise<void>;
     onerror?: (error: unknown) => void;
   }
-  let { task, elapsedSeconds: elapsedOverride, isRunning, pinned, pending = false, native = false, error = '', ontoggle, onpin, onopen, onlayout, onresize, onerror }: Props = $props();
+  let { task, elapsedSeconds: elapsedOverride, isRunning, pinned, pending = false, native = false, layoutEnabled = true, error = '', ontoggle, onpin, onopen, onlayout, onresize, onerror }: Props = $props();
   let widget: HTMLElement;
   let readout: HTMLSpanElement;
   let hovered = $state(false);
@@ -32,10 +33,12 @@
   let resizing = $state(false);
   let size = $state<WidgetSize>({ width: 232, height: 82 });
   let measuredWidth = $state(124);
+  let measured = $state(false);
   let keyboardInput = false;
-  let layoutBusy = false;
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   let alive = true;
   let lastLayout = '';
+  let measurementRevision = 0;
   let drag: { edge: WidgetEdge; x: number; y: number; size: WidgetSize; pointer: number } | null = null;
   const edges: WidgetEdge[] = ['North', 'East', 'South', 'West', 'NorthEast', 'NorthWest', 'SouthEast', 'SouthWest'];
   const elapsed = $derived(Math.max(0, elapsedOverride ?? task?.elapsedSeconds ?? 0));
@@ -43,28 +46,41 @@
   const overtime = $derived(task !== null && elapsed > target);
   const clock = $derived(task ? formatClock(Math.abs(target - elapsed)) : '00:00');
   const expanded = $derived(resizing || !closed && (hovered || keyboardFocus || touched || !!error));
-  const fontSize = $derived(widgetFontSize(size.width, clock.length));
+  // 位数变化只改变边框宽度，字号只跟随用户主动调整的展开宽度。
+  const fontSize = $derived(widgetFontSize(size.width));
   const idleSize = $derived(widgetIdleSize(measuredWidth, fontSize));
-  const displayedSize = $derived(expanded ? size : idleSize);
+  const expandedSize = $derived({ width: Math.max(size.width, measuredWidth + 62), height: Math.max(size.height, widgetMinimumHeight(size.width)) });
+  const displayedSize = $derived(expanded ? expandedSize : idleSize);
   const status = $derived(isRunning && task ? overtime ? '正在超时计时' : '正在计时' : '已暂停');
 
   $effect(() => {
     clock; fontSize;
-    void tick().then(() => { if (alive && readout) measuredWidth = readout.getBoundingClientRect().width; });
+    const revision = ++measurementRevision;
+    measured = false;
+    void tick().then(() => {
+      if (alive && revision === measurementRevision) { measureClock(); measured = true; }
+    });
   });
   $effect(() => {
-    const next = { ...displayedSize, expanded };
+    if (!layoutEnabled) { lastLayout = ''; return; }
+    const next = { ...displayedSize, expanded, immediate: lastLayout === '' };
     const key = `${next.width}/${next.height}/${next.expanded}`;
-    if (!native || !onlayout || resizing || key === lastLayout) return;
+    if (!native || !onlayout || !measured || resizing || key === lastLayout) return;
     lastLayout = key;
-    layoutBusy = true;
-    void onlayout(next).catch((failure) => { if (alive) onerror?.(failure); }).finally(() => { layoutBusy = false; });
+    void onlayout(next).catch((failure) => { if (alive) onerror?.(failure); });
   });
 
+  /** 数字使用内在宽度测量，窗口动画和格式位数变化不反向限制文字宽度。 */
+  function measureClock(): void { if (readout) measuredWidth = Math.ceil(readout.scrollWidth); }
   /** 指针进入展开；子按钮之间移动不会使操作区闪退。 */
-  function enter() { hovered = true; closed = false; }
-  /** 鼠标离开便收起，鼠标点击留下的焦点不阻碍收起。 */
-  function leave() { hovered = false; touched = false; }
+  function enter() { clearTimeout(leaveTimer); hovered = true; closed = false; }
+  /** 窗口改尺寸产生的边界事件先确认，真正离开后再收起，避免目标往返抖动。 */
+  function leave(event: PointerEvent) {
+    const bounds = widget.getBoundingClientRect();
+    if (native && event.clientX > bounds.left && event.clientX < bounds.right && event.clientY > bounds.top && event.clientY < bounds.bottom) return;
+    clearTimeout(leaveTimer);
+    leaveTimer = setTimeout(() => { hovered = false; touched = false; }, 90);
+  }
   /** 只有键盘引起的焦点才常驻展开。 */
   function focusIn() { if (keyboardInput) { keyboardFocus = true; closed = false; } }
   /** 焦点离开整个小窗时释放键盘展开。 */
@@ -98,23 +114,32 @@
     closed = false; resizing = true;
     drag = { edge, x: event.clientX, y: event.clientY, size: { ...size }, pointer: event.pointerId };
     if (native && onresize) {
-      try { await tick(); await onlayout?.({ ...size, expanded: true }); await onresize(edge); }
+      try { await tick(); await onlayout?.({ ...size, expanded: true, immediate: true }); await onresize(edge); }
       catch (failure) { finishResize(); onerror?.(failure); }
     } else (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
   }
   /** 预览拖动按指针增量缩放；原生缩放由 Windows 维护窗口对边。 */
   function move(event: PointerEvent) {
-    if (drag && !native && event.pointerId === drag.pointer) size = resizeWidget(drag.size, drag.edge, event.clientX - drag.x, event.clientY - drag.y, clock.length);
+    if (drag && !native && event.pointerId === drag.pointer) size = resizeWidget(drag.size, drag.edge, event.clientX - drag.x, event.clientY - drag.y);
     if (drag && native && event.buttons === 0) finishResize();
   }
   /** 结束或取消缩放，之后仍按鼠标是否停留决定展开。 */
-  function finishResize() { drag = null; resizing = false; }
+  function finishResize() {
+    if (native && resizing) saveNativeResize();
+    drag = null; resizing = false;
+  }
+  /** 只有明确的边缘拉伸才更新用户尺寸，主动悬停动画的迟到resize回执一律忽略。 */
+  function saveNativeResize(): void {
+    size = { width: Math.max(180, window.innerWidth), height: Math.max(widgetMinimumHeight(window.innerWidth), window.innerHeight) };
+  }
   /** 原生窗口被用户拉伸时保存展开尺寸，主动收起的 resize 不反向覆盖。 */
   function viewportResize() {
-    if (!native || !expanded || layoutBusy) return;
-    size = { width: Math.max(180, window.innerWidth), height: Math.max(widgetMinimumHeight(window.innerWidth, clock.length), window.innerHeight) };
+    if (native && resizing) saveNativeResize();
   }
   onMount(() => {
+    const observer = new ResizeObserver(measureClock);
+    observer.observe(readout);
+    measureClock();
     window.addEventListener('pointerdown', pointerInput, true);
     window.addEventListener('keydown', keydown);
     window.addEventListener('pointermove', move);
@@ -124,6 +149,8 @@
     window.addEventListener('resize', viewportResize);
     return () => {
       alive = false;
+      clearTimeout(leaveTimer);
+      observer.disconnect();
       window.removeEventListener('pointerdown', pointerInput, true);
       window.removeEventListener('keydown', keydown);
       window.removeEventListener('pointermove', move);
@@ -138,6 +165,8 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (收起态以整个小窗作为键盘入口，聚焦后展开组内按钮。) -->
 <section bind:this={widget} class="timer-widget" class:expanded class:overtime class:running={isRunning && task !== null} class:resizing class:native
   style:width={`${displayedSize.width}px`} style:height={`${displayedSize.height}px`} style:--widget-font-size={`${fontSize}px`}
+  style:--widget-idle-half-width={`${idleSize.width / 2}px`} style:--widget-idle-half-height={`${idleSize.height / 2}px`}
+  style:--widget-expanded-width={`${expandedSize.width}px`}
   role="group" aria-label={`悬浮计时器，${status}，聚焦可展开操作`} tabindex="0" data-tauri-drag-region
   onpointerenter={enter} onpointerleave={leave} onpointerup={touchExpand} onfocusin={focusIn} onfocusout={focusOut}>
   <header class="widget-header" inert={!expanded} data-tauri-drag-region>
@@ -159,10 +188,12 @@
 </section>
 
 <style>
-  .timer-widget { position: relative; flex: 0 0 auto; box-sizing: border-box; padding: 8px 12px; color: var(--ink); background: var(--paper); border: 1px solid color-mix(in srgb, var(--ink) 22%, transparent); border-radius: 9px; user-select: none; isolation: isolate; transition: width 160ms ease-out, height 160ms ease-out; }
-  .timer-widget.native { width: 100% !important; height: 100dvh !important; transition: none; }
-  .widget-header { display: flex; align-items: center; gap: 7px; min-width: 0; height: 22px; opacity: 0; visibility: hidden; transition: opacity 120ms ease-out; }
-  .expanded .widget-header { opacity: 1; visibility: visible; }
+  .timer-widget { position: relative; flex: 0 0 auto; box-sizing: border-box; padding: 8px 12px; color: var(--ink); background: var(--paper); border: 1px solid color-mix(in srgb, var(--ink) 22%, transparent); border-radius: 9px; user-select: none; isolation: isolate; overflow: hidden; transition: width 180ms cubic-bezier(.16,1,.3,1), height 180ms cubic-bezier(.16,1,.3,1); }
+  /* 预览抵消父网格的居中位移；原生窗口由同一个左下角锚点向上、右展开。 */
+  .timer-widget:not(.native) { transform: translate(calc(50% - var(--widget-idle-half-width)), calc(var(--widget-idle-half-height) - 50%)); }
+  .timer-widget.native { width: 100% !important; height: 100% !important; transition: none; }
+  .widget-header { display: flex; align-items: center; gap: 7px; width: calc(var(--widget-expanded-width) - 26px); min-width: 0; height: 22px; opacity: 0; visibility: hidden; transform: translateY(-16px); transition: opacity 80ms ease-out, transform 80ms ease-out, visibility 0s linear 80ms; }
+  .expanded .widget-header { opacity: 1; visibility: visible; transform: translateY(0); transition: opacity 120ms ease-out, transform 120ms ease-out, visibility 0s; }
   .task-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 18px; font-weight: 500; }
   .state-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: var(--paused-indicator); opacity: .65; }
   .running .state-dot { opacity: 1; background: var(--indicator-running); box-shadow: 0 0 5px color-mix(in srgb, var(--indicator-running) 55%, transparent); }
@@ -172,13 +203,12 @@
   button:hover { color: var(--ink); background: var(--hover); }
   button:disabled { opacity: .45; }
   .pin-control[aria-pressed='true'] { color: var(--accent); }
-  .timer-row { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
-  .expanded .timer-row { inset: 32px 12px 6px; justify-content: space-between; }
-  .clock { display: block; flex: 0 0 auto; min-width: 0; font-family: var(--digits); font-variant-numeric: tabular-nums; font-size: var(--widget-font-size); font-weight: 400; line-height: 1.15; letter-spacing: 0; white-space: nowrap; transform: translateY(.08em); }
-  .expanded .clock { transform: none; }
+  .timer-row { position: absolute; inset: 0; min-width: 0; pointer-events: none; }
+  .clock { position: absolute; display: block; width: max-content; left: 7px; bottom: 5px; min-width: 0; font-family: var(--digits); font-variant-numeric: tabular-nums; font-size: var(--widget-font-size); font-weight: 400; line-height: 1.15; letter-spacing: 0; white-space: nowrap; transform: translateY(.08em); pointer-events: auto; }
   .overtime .clock { color: var(--overtime); }
-  .timer-action { display: none; width: 28px; height: 30px; flex: 0 0 28px; color: var(--accent); }
-  .expanded .timer-action { display: inline-flex; }
+  /* 操作区保留最终横坐标，让收起的边框遮住它，避免按钮追着右边界扫过数字。 */
+  .timer-action { position: absolute; left: calc(var(--widget-expanded-width) - 42px); bottom: 7px; width: 28px; height: 30px; color: var(--accent); opacity: 0; visibility: hidden; pointer-events: auto; transition: opacity 80ms ease-out, visibility 0s linear 80ms; }
+  .expanded .timer-action { opacity: 1; visibility: visible; transition: opacity 120ms ease-out, visibility 0s; }
   .window-error { position: absolute; inset: auto 6px 0; z-index: 8; max-height: 32px; overflow: auto; color: var(--danger); background: var(--paper); font-size: 11px; }
   .resize-handle { position: absolute; z-index: 5; touch-action: none; }
   [data-edge='North'] { left: 8px; right: 8px; top: 0; height: 5px; cursor: n-resize; }
@@ -190,5 +220,5 @@
   [data-edge='SouthEast'] { right: 0; bottom: 0; width: 9px; height: 9px; cursor: se-resize; }
   [data-edge='SouthWest'] { left: 0; bottom: 0; width: 9px; height: 9px; cursor: sw-resize; }
   .resizing { transition: none; }
-  @media (prefers-reduced-motion: reduce) { .timer-widget, .widget-header { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .timer-widget, .widget-header, .clock, .timer-action { transition: none; } }
 </style>

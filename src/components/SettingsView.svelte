@@ -84,6 +84,6 @@
   .data-path { overflow-wrap: anywhere; user-select: text; }
   .data-row { gap: 24px; }
   .data-row :global(.button) { flex-shrink: 0; }
-  @media (max-width: 900px) { .setting-row, .data-row { gap: 16px; padding: 20px 0; } .time-zone-select { width: 56%; } }
+  @container main-window (max-width: 900px) { .setting-row, .data-row { gap: 16px; padding: 20px 0; } .time-zone-select { width: 56%; } }
   @media (prefers-reduced-motion: reduce) { .switch-thumb { transition: none; } }
 </style>

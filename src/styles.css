@@ -1,5 +1,8 @@
 @layer reset, tokens, base, components, layout;
 
+/* 固定虚拟视口只用于短暂窗口交接，测量终态不播放组件自身的第二套过渡。 */
+[data-motion-measure], [data-motion-measure] * { transition: none !important; animation: none !important; }
+
 /* 鼠标聚焦不显示外圈；键盘导航仍沿用各控件的可见焦点提示。 */
 :root[data-focus-input='pointer'] :focus {
   outline: none !important;

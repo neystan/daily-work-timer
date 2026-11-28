@@ -188,7 +188,7 @@
   .source-details summary { cursor: pointer; width: max-content; }
   .source-row { display: flex; justify-content: space-between; gap: 20px; padding: 10px 0; }
   .source-row span:last-child { color: var(--ink); font-variant-numeric: tabular-nums; }
-  @media (max-width: 900px) { .share-layout { gap: 24px; } .total strong { font-size: 23px; } }
-  @media (max-width: 660px) { .share-layout { grid-template-columns: 1fr; gap: 16px; } .donut { width: min(100%, 250px); } .date-range { width: 100%; } .date-range input { flex: 1; } .chart-toolbar { gap: 8px; } .total { gap: 8px; flex-wrap: wrap; } .total strong { font-size: 21px; } .task-shares { max-height: 250px; } }
+  @container main-window (max-width: 900px) { .share-layout { gap: 24px; } .total strong { font-size: 23px; } }
+  @container main-window (max-width: 660px) { .share-layout { grid-template-columns: 1fr; gap: 16px; } .donut { width: min(100%, 250px); } .date-range { width: 100%; } .date-range input { flex: 1; } .chart-toolbar { gap: 8px; } .total { gap: 8px; flex-wrap: wrap; } .total strong { font-size: 21px; } .task-shares { max-height: 250px; } }
   @media (prefers-reduced-motion: reduce) { .bar, .segment, .task-share { transition: none; } }
 </style>

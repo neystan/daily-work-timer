@@ -264,6 +264,6 @@
   .field-error { margin: 0; color: var(--danger); font-size: 12px; line-height: 1.5; }
   .field[aria-invalid="true"] { border-color: var(--danger); }
   .editor-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 20px 24px; border-top: 1px solid var(--rule); background: var(--panel); }
-  @media (max-width: 720px) { .view-header { align-items: flex-start; } .history-toolbar { gap: 16px; } .filters { flex-wrap: wrap; } .filter-label { flex: 1; } .filter-label .field { flex: 1; min-width: 136px; width: 100%; } .records-table th, .records-table td { padding-left: 12px; padding-right: 12px; } }
-  @media (max-width: 440px) { .view-header { flex-wrap: wrap; gap: 16px; } .view-switch { width: 100%; } .view-switch button { flex: 1; padding: 0 12px; } .filters { width: 100%; } }
+  @container main-window (max-width: 720px) { .view-header { align-items: flex-start; } .history-toolbar { gap: 16px; } .filters { flex-wrap: wrap; } .filter-label { flex: 1; } .filter-label .field { flex: 1; min-width: 136px; width: 100%; } .records-table th, .records-table td { padding-left: 12px; padding-right: 12px; } }
+  @container main-window (max-width: 440px) { .view-header { flex-wrap: wrap; gap: 16px; } .view-switch { width: 100%; } .view-switch button { flex: 1; padding: 0 12px; } .filters { width: 100%; } }
 </style>

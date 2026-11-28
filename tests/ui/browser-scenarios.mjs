@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { runWidgetGeometryRegression } from './widget-geometry.mjs';
+import { runSurfaceMorphRegression } from './surface-morph.mjs';
 
 // 保留已有交互检查，并使用隔离预览数据覆盖统计、小窗和时长修正。
 export async function runBrowserScenarios({ baseUrl, command, createPage, waitDOM, state, evaluate, evaluateModule, expandSidebar, screenshot, viewport, check, click, fill, waitUntil, navigate, key }) {
@@ -355,7 +357,11 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     await waitDOM(timer, 'document.querySelector(".timer-widget").classList.contains("expanded")', '键盘进入展开操作');
     await key(timer, 'Escape');
     await waitDOM(timer, '!document.querySelector(".timer-widget").classList.contains("expanded")', 'Escape收起小窗');
-    return { theme: 'dark', activeTaskId: rustId, viewport: [380, 260] };
+    await viewport(timer, 380, 260);
+    const geometryRegression = await runWidgetGeometryRegression({ session: timer, evaluate, waitDOM, screenshot });
+    await viewport(main, 1180, 850);
+    await runSurfaceMorphRegression({ session: main, evaluate, waitDOM, screenshot });
+    return { theme: 'dark', activeTaskId: rustId, viewport: [380, 260], geometryRegression };
   });
 
   await check('收起侧栏会清理根节点菜单，Escape侧栏返回入口', async () => {

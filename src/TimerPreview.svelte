@@ -1,22 +1,36 @@
 <!-- Intent: keep the current task in view; Hierarchy: widget time and pause; Palette/Depth/Surfaces inherit shared paper system; Typography: Bahnschrift numerals; Spacing: 4px base and 24px preview surround. -->
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import TimerWidget from './components/TimerWidget.svelte';
   import { preview, previewElapsed, preferences, businessPending } from './lib/preview-store';
   import { businessError } from './lib/native-business';
   import { taskElapsedSeconds } from './lib/preview-display';
   import { isDesktop, openMainWindow, setNativePinned, setNativeWidgetLayout, startNativeWidgetResize } from './lib/native';
-  import { createWidgetLayoutQueue } from './lib/widget-layout';
+  import { createAnimatedWidgetLayout } from './lib/widget-motion';
+  import { animateWindowSurface, cancelWindowSurfaceMotion, reducedSurfaceMotion } from './lib/surface-motion';
   import type { WidgetEdge } from './lib/widget-layout';
+
+  let { layoutEnabled = true }: { layoutEnabled?: boolean } = $props();
 
   const task = $derived($preview.tasks.find((item) => item.id === ($preview.activeTaskId ?? $preview.selectedTaskId)) ?? $preview.tasks[0] ?? null);
   const elapsedSeconds = $derived(task ? taskElapsedSeconds(task, $preview, $previewElapsed) : 0);
   let windowError = $state('');
+  let stage = $state<HTMLElement>();
   let localPending = $state(false);
   const pending = $derived(localPending || $businessPending);
   const native = isDesktop();
-  const layoutQueue = createWidgetLayoutQueue(setNativeWidgetLayout);
-  onDestroy(() => layoutQueue.dispose());
+  const layoutQueue = createAnimatedWidgetLayout(setNativeWidgetLayout, {
+    size: () => ({ width: window.innerWidth, height: window.innerHeight }),
+    reduced: reducedSurfaceMotion,
+    now: () => performance.now(),
+    frame: (callback) => requestAnimationFrame(callback),
+    cancel: (id) => cancelAnimationFrame(id),
+  });
+  $effect(() => { if (!layoutEnabled) layoutQueue.stop(); });
+  onDestroy(() => { layoutQueue.dispose(); cancelWindowSurfaceMotion(stage); });
+  onMount(() => {
+    if (!native && new URLSearchParams(window.location.search).get('from') === 'main') void animateWindowSurface(stage, 'timer', 'enter');
+  });
   // 先落地展开尺寸，再启动原生边缘拉伸，防止两种尺寸请求相互覆盖。
   async function resize(edge: WidgetEdge): Promise<void> {
     await layoutQueue.flush();
@@ -54,8 +68,8 @@
 </script>
 
 <svelte:head><title>时迹 · 悬浮计时窗</title></svelte:head>
-<main class="widget-stage" data-tauri-drag-region><TimerWidget {task} {elapsedSeconds} {pending} {native} error={windowError} isRunning={$preview.isRunning} pinned={$preferences.pinned} ontoggle={toggle} onpin={updatePin} onopen={openMain} onlayout={(layout) => layoutQueue.request(layout)} onresize={resize} onerror={showWindowError} /></main>
+<main bind:this={stage} class="widget-stage" data-window-surface="timer" data-tauri-drag-region><TimerWidget {task} {elapsedSeconds} {pending} {native} {layoutEnabled} error={windowError} isRunning={$preview.isRunning} pinned={$preferences.pinned} ontoggle={toggle} onpin={updatePin} onopen={openMain} onlayout={(layout) => layoutQueue.request(layout)} onresize={resize} onerror={showWindowError} /></main>
 
 <style>
-  .widget-stage { min-height: 100dvh; display: grid; place-items: center; padding: 0; background: var(--paper); overflow: hidden; }
+  .widget-stage { height: var(--window-surface-height, 100dvh); min-height: 0; display: grid; place-items: center; padding: 0; background: var(--paper); overflow: hidden; }
 </style>

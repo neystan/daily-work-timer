@@ -26,6 +26,7 @@ mod business_probe;
 #[cfg(windows)]
 mod power_events;
 mod probe;
+mod window_motion;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -69,8 +70,17 @@ struct ShellState {
     main_position_valid: AtomicBool,
     timer_position: AtomicU64,
     timer_position_valid: AtomicBool,
+    timer_size: AtomicU64,
     restore_main_maximized: AtomicBool,
     main_immersive: AtomicBool,
+    pending_presentation: AtomicU64,
+    presentation_focus: AtomicBool,
+    widget_layout_revision: AtomicU64,
+    widget_layout_bottom: AtomicU64,
+    motion_sequence: AtomicU64,
+    active_motion_token: AtomicU64,
+    motion: Mutex<Option<window_motion::NativeMotion>>,
+    main_client_rect: Mutex<Option<window_motion::MotionRect>>,
     #[cfg(windows)]
     memory_policy_pending: AtomicBool,
     exiting: AtomicBool,
@@ -90,8 +100,17 @@ impl Default for ShellState {
             main_position_valid: AtomicBool::new(false),
             timer_position: AtomicU64::new(0),
             timer_position_valid: AtomicBool::new(false),
+            timer_size: AtomicU64::new(0),
             restore_main_maximized: AtomicBool::new(false),
             main_immersive: AtomicBool::new(false),
+            pending_presentation: AtomicU64::new(0),
+            presentation_focus: AtomicBool::new(false),
+            widget_layout_revision: AtomicU64::new(0),
+            widget_layout_bottom: AtomicU64::new(0),
+            motion_sequence: AtomicU64::new(0),
+            active_motion_token: AtomicU64::new(0),
+            motion: Mutex::new(None),
+            main_client_rect: Mutex::new(None),
             #[cfg(windows)]
             memory_policy_pending: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
@@ -206,12 +225,14 @@ fn apply_window_mode(
     target: WindowMode,
     pinned: bool,
     focus: bool,
+    present: bool,
 ) -> Result<(), String> {
     native(window.set_fullscreen(false))?;
     native(window.unminimize())?;
     native(window.unmaximize())?;
     match target {
         WindowMode::Timer => {
+            state.widget_layout_revision.store(0, Ordering::SeqCst);
             // Clear the main minimum before assigning the smaller widget size.
             native(window.set_min_size(None::<LogicalSize<f64>>))?;
             native(window.set_decorations(false))?;
@@ -221,15 +242,20 @@ fn apply_window_mode(
             native(window.set_skip_taskbar(false))?;
             native(window.set_title("时迹 · 悬浮窗"))?;
             native(window.set_size(LogicalSize::new(160.0, 52.0)))?;
+            let timer_size = native(window.inner_size())?;
             let position = if state.timer_position_valid.load(Ordering::SeqCst) {
-                Some(state.timer_position.load(Ordering::SeqCst))
+                Some(window_motion::restored_timer_position(
+                    unpack_position(state.timer_position.load(Ordering::SeqCst)),
+                    unpack_size(state.timer_size.load(Ordering::SeqCst)).height,
+                    timer_size.height,
+                ))
             } else if state.main_position_valid.load(Ordering::SeqCst) {
-                Some(state.main_position.load(Ordering::SeqCst))
+                Some(unpack_position(state.main_position.load(Ordering::SeqCst)))
             } else {
                 None
             };
             if let Some(position) = position {
-                native(window.set_position(unpack_position(position)))?;
+                native(window.set_position(position))?;
             }
         }
         WindowMode::Main => {
@@ -259,9 +285,11 @@ fn apply_window_mode(
             }
         }
     }
-    native(window.show())?;
+    if present {
+        native(window.show())?;
+    }
     native(window.unminimize())?;
-    if focus {
+    if present && focus {
         native(window.set_focus())?;
     }
     // A getter drains preceding native setters while geometry events are suppressed.
@@ -274,6 +302,16 @@ fn apply_window_mode(
 
 // All callers are async. UI event callbacks may only update atomics and spawn work.
 fn switch_window_mode(app: &AppHandle, target: WindowMode, focus: bool) -> Result<(), String> {
+    switch_window_mode_with_presentation(app, target, focus, false)
+}
+
+// UI切换时先在隐藏窗口内完成几何变化，系统恢复入口仍沿用立即显示路径。
+fn switch_window_mode_with_presentation(
+    app: &AppHandle,
+    target: WindowMode,
+    focus: bool,
+    defer_presentation: bool,
+) -> Result<(), String> {
     let probe_active = app.state::<probe::ProbeState>().active();
     let focus = focus && !probe_active;
     let state = app.state::<ShellState>();
@@ -288,7 +326,9 @@ fn switch_window_mode(app: &AppHandle, target: WindowMode, focus: bool) -> Resul
     let window = app
         .get_webview_window(MAIN_WINDOW)
         .ok_or_else(|| "The main window is unavailable".to_string())?;
+    window_motion::cancel_for_external(app, &window, *pinned)?;
     if current.mode == target {
+        state.pending_presentation.store(0, Ordering::SeqCst);
         native(window.show())?;
         native(window.unminimize())?;
         if focus {
@@ -303,6 +343,7 @@ fn switch_window_mode(app: &AppHandle, target: WindowMode, focus: bool) -> Resul
     }
     state.transitioning.store(true, Ordering::SeqCst);
     let transition = TransitionGuard(&state.transitioning);
+    state.pending_presentation.store(0, Ordering::SeqCst);
     if current.mode == WindowMode::Main {
         // Unmaximize before recording normal bounds, including a minimized main.
         // Tao clears its maximized flag on SIZE_MINIMIZED. In that case retain
@@ -321,12 +362,17 @@ fn switch_window_mode(app: &AppHandle, target: WindowMode, focus: bool) -> Resul
             save_position(&state, WindowMode::Main, native(window.outer_position())?);
         }
     } else {
-        save_position(&state, WindowMode::Timer, native(window.outer_position())?);
+        window_motion::save_timer_placement(&window, &state)?;
     }
-    if let Err(error) = apply_window_mode(&window, &state, target, *pinned, focus) {
+    if defer_presentation {
+        native(window.hide())?;
+    }
+    if let Err(error) =
+        apply_window_mode(&window, &state, target, *pinned, focus, !defer_presentation)
+    {
         eprintln!("Could not switch the native window mode: {error}");
         if let Err(restore_error) =
-            apply_window_mode(&window, &state, current.mode, *pinned, !probe_active)
+            apply_window_mode(&window, &state, current.mode, *pinned, !probe_active, true)
         {
             eprintln!("Could not restore the previous native window mode: {restore_error}");
         }
@@ -337,6 +383,20 @@ fn switch_window_mode(app: &AppHandle, target: WindowMode, focus: bool) -> Resul
         revision: current.revision + 1,
     };
     state.window_mode.store(changed.packed(), Ordering::SeqCst);
+    if defer_presentation {
+        state.presentation_focus.store(focus, Ordering::SeqCst);
+        state
+            .pending_presentation
+            .store(changed.packed() + 2, Ordering::SeqCst);
+        let recovery = app.clone();
+        // 前端加载失败时也保留恢复路径；旧恢复任务不能显示后来的窗口模式。
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            if let Err(error) = present_window_mode(&recovery, changed) {
+                eprintln!("Could not recover window presentation: {error}");
+            }
+        });
+    }
     drop(transition);
     native(window.emit("native-window-mode", changed))?;
     eprintln!(
@@ -353,12 +413,83 @@ fn switch_window_mode(app: &AppHandle, target: WindowMode, focus: bool) -> Resul
 }
 
 #[tauri::command]
-async fn native_open_timer(app: AppHandle) -> Result<(), String> {
-    switch_window_mode(&app, WindowMode::Timer, false)
+async fn native_open_timer(
+    app: AppHandle,
+    defer_presentation: Option<bool>,
+) -> Result<WindowModeChange, String> {
+    switch_window_mode_with_presentation(
+        &app,
+        WindowMode::Timer,
+        false,
+        defer_presentation.unwrap_or(false),
+    )?;
+    Ok(WindowModeChange::from_packed(
+        app.state::<ShellState>().window_mode.load(Ordering::SeqCst),
+    ))
 }
 #[tauri::command]
-async fn native_open_main(app: AppHandle) -> Result<(), String> {
-    switch_window_mode(&app, WindowMode::Main, true)
+async fn native_open_main(
+    app: AppHandle,
+    defer_presentation: Option<bool>,
+) -> Result<WindowModeChange, String> {
+    switch_window_mode_with_presentation(
+        &app,
+        WindowMode::Main,
+        true,
+        defer_presentation.unwrap_or(false),
+    )?;
+    Ok(WindowModeChange::from_packed(
+        app.state::<ShellState>().window_mode.load(Ordering::SeqCst),
+    ))
+}
+
+// 只有当前模式的精确版本可以揭示已准备好的窗口，过期确认不能抢焦点。
+fn present_window_mode(app: &AppHandle, requested: WindowModeChange) -> Result<bool, String> {
+    let state = app.state::<ShellState>();
+    let _lock = state
+        .timer_pinned
+        .lock()
+        .map_err(|error| error.to_string())?;
+    if state.exiting.load(Ordering::SeqCst)
+        || state.window_mode.load(Ordering::SeqCst) != requested.packed()
+    {
+        return Ok(false);
+    }
+    if !presentation_matches(
+        state.window_mode.load(Ordering::SeqCst),
+        state.pending_presentation.load(Ordering::SeqCst),
+        requested,
+    ) {
+        return Ok(true);
+    }
+    let window = app
+        .get_webview_window(MAIN_WINDOW)
+        .ok_or_else(|| "窗口暂时无法显示。".to_string())?;
+    native(window.show())?;
+    if state.presentation_focus.load(Ordering::SeqCst) {
+        native(window.set_focus())?;
+    }
+    state.pending_presentation.store(0, Ordering::SeqCst);
+    Ok(true)
+}
+
+// 模式和版本同时一致才允许显示待揭示的窗口，旧确认与旧恢复计时器均无效。
+fn presentation_matches(current: u64, pending: u64, requested: WindowModeChange) -> bool {
+    current == requested.packed() && pending == requested.packed() + 2
+}
+
+// 前端在目标布局落地后才确认显示，不在隐藏窗口内等待动画帧。
+#[tauri::command]
+async fn native_present_mode(app: AppHandle, mode: String, revision: u64) -> Result<bool, String> {
+    if revision > (u64::MAX - 3) / 2 {
+        return Err("窗口版本无效。".into());
+    }
+    let mode = match mode.as_str() {
+        "main" => WindowMode::Main,
+        "timer" => WindowMode::Timer,
+        _ => return Err("窗口模式无效。".into()),
+    };
+    present_window_mode(&app, WindowModeChange { mode, revision })
 }
 #[tauri::command]
 async fn native_set_pinned(app: AppHandle, pinned: bool) -> Result<(), String> {
@@ -390,6 +521,9 @@ async fn native_set_immersive(app: AppHandle, enabled: bool) -> Result<bool, Str
         .timer_pinned
         .lock()
         .map_err(|error| error.to_string())?;
+    if state.active_motion_token.load(Ordering::SeqCst) != 0 {
+        return Ok(state.main_immersive.load(Ordering::SeqCst));
+    }
     if state.exiting.load(Ordering::SeqCst)
         || WindowModeChange::from_packed(state.window_mode.load(Ordering::SeqCst)).mode
             != WindowMode::Main
@@ -399,25 +533,7 @@ async fn native_set_immersive(app: AppHandle, enabled: bool) -> Result<bool, Str
     let window = app
         .get_webview_window(MAIN_WINDOW)
         .ok_or_else(|| "主窗口暂时无法进入沉浸模式。".to_string())?;
-    let previous = state.main_immersive.load(Ordering::SeqCst);
-    if previous == enabled {
-        return Ok(enabled);
-    }
-    state.transitioning.store(true, Ordering::SeqCst);
-    let _transition = TransitionGuard(&state.transitioning);
-    if enabled {
-        state
-            .restore_main_maximized
-            .store(native(window.is_maximized())?, Ordering::SeqCst);
-    }
-    state.main_immersive.store(enabled, Ordering::SeqCst);
-    if let Err(error) = window.set_fullscreen(enabled) {
-        state.main_immersive.store(previous, Ordering::SeqCst);
-        return Err(error.to_string());
-    }
-    // 读取尺寸等待此前设置完成，几何事件不覆盖普通窗口的恢复信息。
-    let _ = native(window.inner_size())?;
-    Ok(enabled)
+    window_motion::set_immersive_direct(&app, &window, enabled)
 }
 
 // 只在小窗模式下应用内容尺寸，和模式切换共用锁，迟到的请求不能缩小主窗口。
@@ -427,6 +543,7 @@ async fn native_set_widget_layout(
     width: f64,
     height: f64,
     expanded: bool,
+    layout_revision: Option<u64>,
 ) -> Result<(), String> {
     if !width.is_finite()
         || !height.is_finite()
@@ -449,31 +566,18 @@ async fn native_set_widget_layout(
     let window = app
         .get_webview_window(MAIN_WINDOW)
         .ok_or_else(|| "小窗暂时无法调整。".to_string())?;
-    let scale = native(window.scale_factor())?;
-    let old_size = native(window.inner_size())?;
-    let old_position = native(window.outer_position())?;
-    let minimum = if expanded {
-        LogicalSize::new(180.0, 72.0)
-    } else {
-        LogicalSize::new(64.0, 36.0)
-    };
-    let size = LogicalSize::new(width.max(minimum.width), height.max(minimum.height));
-    // 系统拉伸后的尺寸已匹配时只更新下限，避免 resize 事件再触发同一轮设置。
-    if (old_size.width as f64 / scale - size.width).abs() < 0.8
-        && (old_size.height as f64 / scale - size.height).abs() < 0.8
-    {
-        return native(window.set_min_size(Some(minimum)));
-    }
-    native(window.set_min_size(None::<LogicalSize<f64>>))?;
-    native(window.set_size(size))?;
-    native(window.set_min_size(Some(minimum)))?;
-    // 展开与收起共用中心，鼠标不会因窗口边缘位移反复触发悬停。
-    native(window.set_position(PhysicalPosition::new(
-        old_position.x + ((old_size.width as f64 - size.width * scale) / 2.0).round() as i32,
-        old_position.y + ((old_size.height as f64 - size.height * scale) / 2.0).round() as i32,
-    )))?;
-    Ok(())
+    window_motion::apply_widget_layout(
+        &app,
+        &window,
+        width,
+        height,
+        expanded,
+        layout_revision.unwrap_or(0),
+    )
 }
+
+#[cfg(test)]
+mod window_handoff_tests;
 #[tauri::command]
 fn native_runtime_info(app: AppHandle) -> RuntimeInfo {
     let current =
@@ -640,9 +744,13 @@ fn run_with_options(output: Option<(PathBuf, u64, bool)>, business_output: Optio
         .invoke_handler(tauri::generate_handler![
             native_open_timer,
             native_open_main,
+            native_present_mode,
             native_set_pinned,
             native_set_immersive,
             native_set_widget_layout,
+            window_motion::native_begin_motion,
+            window_motion::native_step_motion,
+            window_motion::native_finish_motion,
             native_runtime_info,
             probe::native_probe_report,
             business_bridge::backend_snapshot,

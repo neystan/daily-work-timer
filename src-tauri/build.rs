@@ -4,6 +4,10 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "native_open_timer",
             "native_open_main",
+            "native_present_mode",
+            "native_begin_motion",
+            "native_step_motion",
+            "native_finish_motion",
             "native_set_pinned",
             "native_set_immersive",
             "native_set_widget_layout",

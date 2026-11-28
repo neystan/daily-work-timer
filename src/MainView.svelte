@@ -15,7 +15,8 @@
   import { preview, preferences, previewElapsed, businessPending, businessMetadata, nativeBusinessMode, setHistoryVisible } from './lib/preview-store';
   import { businessError } from './lib/native-business';
   import { createSurfaceClock, SURFACE_ELAPSED } from './lib/display-clock';
-  import { openTimerWindow, setNativePinned } from './lib/native';
+  import { openTimerWindow, setNativePinned, beginNativeMotion, stepNativeMotion, finishNativeMotion } from './lib/native';
+  import { createMorphCover, driveNativeMotion, virtualViewport, scheduleWindowMotion, waitForSurfaceLayout } from './lib/surface-morph';
   import { calendarDay } from './lib/calendar-clock';
   import { appearance } from './lib/appearance';
   import type { AppearanceTheme } from './lib/appearance';
@@ -23,11 +24,11 @@
   import type { Task, TaskDraft, ManualRecordDraft } from './lib/types';
   import { animateTimerLayout, captureTimerLayout, animateTimerChrome, captureTimerChrome, createImmersiveQueue } from './lib/immersive-mode';
 
-  let { session = null, visible = true }: { session?: MainViewSession | null; visible?: boolean } = $props();
+  let { session = null, visible = true, preparing = false }: { session?: MainViewSession | null; visible?: boolean; preparing?: boolean } = $props();
   const surfaceClock = createSurfaceClock(previewElapsed);
   setContext(SURFACE_ELAPSED, surfaceClock.elapsed);
   $effect(() => {
-    surfaceClock.setActive(visible);
+    surfaceClock.setActive(visible || preparing);
     return () => surfaceClock.setActive(false);
   });
   const initial = untrack(() => session);
@@ -39,11 +40,14 @@
   let immersiveMoving = $state(false);
   let immersiveToggle = $state<HTMLButtonElement>();
   let immersionRevision = 0;
+  let nativeImmersionBusy = false;
+  let alive = true;
+  let nextImmersion: boolean | null = null;
   let layoutAnimation: Animation | null = null;
   let sidebarAnimation: Animation | null = null;
   let sidebarPanel = $state<HTMLElement>();
   const immersiveQueue = createImmersiveQueue(async (enabled) => isTauri() ? invoke<boolean>('native_set_immersive', { enabled }) : enabled);
-  onDestroy(() => { immersiveQueue.dispose(); layoutAnimation?.cancel(); sidebarAnimation?.cancel(); });
+  onDestroy(() => { alive = false; immersiveQueue.dispose(); layoutAnimation?.cancel(); sidebarAnimation?.cancel(); });
   $effect(() => {
     if (!visible || !isTauri()) return;
     const desired = untrack(() => immersive);
@@ -175,6 +179,7 @@
   // 通过同一计时面完成沉浸切换；原生请求串行，快速反向点击以最后一次为准。
   async function setImmersive(enabled: boolean): Promise<void> {
     if (!visible || enabled && !focusTask) return;
+    if (isTauri()) { await morphImmersive(enabled); return; }
     const request = ++immersionRevision;
     const previous = immersive;
     const before = captureTimerLayout(mainSurface?.querySelector('.focus-timer-face'));
@@ -201,6 +206,54 @@
       notify(businessError(error, '沉浸模式未能切换，请重试。'), true);
     }
     if (request === immersionRevision) { await tick(); immersiveToggle?.focus({ preventScroll: true }); }
+  }
+
+  /** 窗口边界和计时画面共用进度，抵达终点才提交系统全屏，快速反向保留最后意图。 */
+  async function morphImmersive(enabled: boolean): Promise<void> {
+    if (nativeImmersionBusy) { nextImmersion = enabled; return; }
+    if (enabled === immersive) return;
+    nativeImmersionBusy = true;
+    try { await scheduleWindowMotion(() => animateNativeImmersion(enabled)); }
+    finally {
+      nativeImmersionBusy = false;
+      const next = nextImmersion; nextImmersion = null;
+      if (next !== null && next !== immersive && visible) void morphImmersive(next);
+    }
+  }
+
+  /** 排队结束后重新确认可见性，隐藏的小窗不会接到旧沉浸请求。 */
+  async function animateNativeImmersion(enabled: boolean): Promise<void> {
+    if (!alive || !visible || enabled === immersive) return;
+    const previous = immersive;
+    const cover = createMorphCover(mainSurface);
+    let restoreViewport: (() => void) | undefined;
+    let token: number | undefined;
+    try {
+      const plan = await beginNativeMotion(enabled ? 'immersive' : 'windowed');
+      token = plan.token;
+      layoutAnimation?.cancel();
+      sidebarAnimation?.cancel();
+      if (enabled) navigate('focus');
+      restoreViewport = virtualViewport(mainSurface, plan.to.width / plan.scaleFactor, plan.to.height / plan.scaleFactor);
+      immersive = enabled;
+      await tick();
+      await waitForSurfaceLayout();
+      cover.target(mainSurface);
+      await driveNativeMotion((progress) => stepNativeMotion(plan.token, progress), (progress, actual) => cover.paint(plan, progress, actual), undefined, undefined, () => alive && visible);
+      const result = await finishNativeMotion(plan.token);
+      if (!result) throw new Error('沉浸模式已由其他窗口操作接管。');
+      token = undefined;
+      immersive = result.immersive;
+    } catch (error) {
+      if (token !== undefined) await finishNativeMotion(token, true).catch(() => null);
+      immersive = previous;
+      notify(businessError(error, '沉浸模式未能切换，请重试。'), true);
+    } finally {
+      restoreViewport?.();
+      await tick();
+      cover.dispose();
+      immersiveToggle?.focus({ preventScroll: true });
+    }
   }
 
   // 侧栏在有限动画结束后才隐藏，关闭立即禁用交互，展开保留原来的滚动位置。
@@ -312,7 +365,7 @@
 <svelte:head><title>时迹</title></svelte:head>
 <svelte:window onkeydown={handleSidebarEscape} />
 
-<div bind:this={mainSurface}>
+<div bind:this={mainSurface} class="main-view">
   <div class="app-shell daily-shell" class:immersive class:immersive-moving={immersiveMoving}>
     <header class="daily-header">
       <button class="daily-brand" inert={immersive} aria-hidden={immersive} onclick={() => navigate('focus')} aria-label="时迹，返回计时"><BrandMark /><span>时迹</span></button>
@@ -397,7 +450,8 @@
 </div>
 
 <style>
-  .daily-shell { height: 100dvh; min-height: 640px; min-width: 760px; width: 100%; max-width: none; margin: 0; border: 0; border-radius: 0; display: grid; grid-template-columns: 72px minmax(0, 1fr); grid-template-rows: 64px minmax(0, 1fr) 56px; overflow: hidden; background: var(--page); }
+  .main-view { container-type: inline-size; container-name: main-window; }
+  .daily-shell { height: var(--main-surface-height, 100dvh); min-height: 640px; min-width: 760px; width: 100%; max-width: none; margin: 0; border: 0; border-radius: 0; display: grid; grid-template-columns: 72px minmax(0, 1fr); grid-template-rows: 64px minmax(0, 1fr) 56px; overflow: hidden; background: var(--page); }
   .daily-header { grid-column: 1 / -1; display: flex; align-items: center; padding: 0 24px; border-bottom: 1px solid var(--rule); }
   .daily-brand { display: inline-flex; align-items: center; gap: 12px; min-height: 44px; padding: 0; white-space: nowrap; font-size: 17px; font-weight: 600; }
   .daily-nav { grid-column: 1; grid-row: 2 / 4; min-width: 0; overflow: hidden; display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 16px 8px 12px; border-right: 1px solid var(--rule); }
@@ -417,7 +471,7 @@
   .focus-workspace { --sidebar-width: 300px; position: relative; height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
   .focus-primary { grid-column: 1; grid-row: 1; min-width: 0; min-height: 0; display: flex; padding: 12px 24px; }
   /* 宽屏空间足够时不挪动；圆环会被侧栏挡住时，只让出需要的宽度。 */
-  .with-sidebar .focus-primary { margin-left: clamp(0px, calc(var(--sidebar-width) + var(--sidebar-width) + 100dvh - 144px - 100%), var(--sidebar-width)); }
+  .with-sidebar .focus-primary { margin-left: clamp(0px, calc(var(--sidebar-width) + var(--sidebar-width) + var(--main-surface-height, 100dvh) - 144px - 100%), var(--sidebar-width)); }
   .focus-footer { --sidebar-width: 300px; grid-column: 2; grid-row: 3; display: flex; justify-content: space-between; align-items: center; gap: 16px; min-width: 0; min-height: 56px; margin: 0 24px; border-top: 1px solid var(--rule); transition: margin-left 220ms cubic-bezier(.16,1,.3,1); }
   .focus-footer.with-sidebar { margin-left: calc(var(--sidebar-width) + 24px); }
   .focus-total { display: flex; align-items: baseline; gap: 12px; color: var(--ink-secondary); white-space: nowrap; }
@@ -448,7 +502,7 @@
   .immersive .focus-footer { min-height: 0; border: 0; }
   .immersive .immersive-toggle { position: fixed; z-index: 12; top: 12px; right: 14px; min-width: 40px; min-height: 40px; padding: 10px; pointer-events: auto; opacity: .55; background: transparent; transition: opacity 120ms ease-out, background 120ms ease-out; }
   .immersive .immersive-toggle:hover, .immersive .immersive-toggle:focus-visible { opacity: 1; background: var(--hover); }
-  @media (max-width: 1000px) {
+  @container main-window (max-width: 1000px) {
     .daily-shell { grid-template-columns: 64px minmax(0, 1fr); }
     .daily-header { padding: 0 20px; }
     .daily-header-actions { gap: 12px; }
