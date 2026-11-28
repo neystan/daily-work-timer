@@ -8,6 +8,7 @@
   let { taskId, seconds, disabled = false }: { taskId: string; seconds: number; disabled?: boolean } = $props();
   const editorId = $props.id();
   let editing = $state(false);
+  let editingTaskId = $state<string | null>(null);
   let draft = $state('');
   let error = $state('');
   let saving = $state(false);
@@ -16,6 +17,7 @@
 
   // 点击已有数字直接编辑，不增加常驻操作按钮。
   async function begin(): Promise<void> {
+    editingTaskId = taskId;
     draft = elapsedInputValue(seconds);
     error = '';
     editing = true;
@@ -28,6 +30,7 @@
   async function cancel(restore = false): Promise<void> {
     if (saving) return;
     editing = false;
+    editingTaskId = null;
     error = '';
     if (restore) { await tick(); trigger?.focus({ preventScroll: true }); }
   }
@@ -38,13 +41,16 @@
     const value = parseElapsedInput(draft);
     if (value === null) { error = '请输入有效的时:分:秒，例如 01:30:00。'; return; }
     saving = true;
+    const savedTaskId = editingTaskId ?? taskId;
     try {
-      await preview.setElapsed(taskId, value);
+      await preview.setElapsed(savedTaskId, value);
+      if (taskId !== savedTaskId) return;
       editing = false;
+      editingTaskId = null;
       error = '';
       await tick();
       trigger?.focus({ preventScroll: true });
-    } catch (cause) { error = businessError(cause); }
+    } catch (cause) { if (taskId === savedTaskId) error = businessError(cause); }
     finally { saving = false; }
   }
 
@@ -57,12 +63,20 @@
     else void save();
   }
 
-  $effect(() => { taskId; editing = false; error = ''; });
+  // 原生快照会替换同一任务对象；仅身份真的切换时重置，秒数刷新不打断输入。
+  $effect(() => {
+    if (editingTaskId !== null && editingTaskId !== taskId) {
+      editing = false;
+      editingTaskId = null;
+      error = '';
+    }
+  });
 </script>
 
 <span class="elapsed-editor" class:editing>
   {#if editing}
-    <input bind:this={input} bind:value={draft} class="elapsed-input" aria-label="已投入时长，时分秒" aria-invalid={!!error} aria-describedby={error ? `elapsed-error-${editorId}` : undefined} onkeydown={keydown} onblur={() => { if (!error) void cancel(); }} disabled={saving} spellcheck="false" autocomplete="off" />
+    <!-- 临时失焦保留草稿，用户用 Enter 保存或 Escape 取消，不因快照或窗口焦点变化丢失输入。 -->
+    <input bind:this={input} bind:value={draft} class="elapsed-input" aria-label="已投入时长，时分秒" title="回车保存，Esc 取消" aria-invalid={!!error} aria-describedby={error ? `elapsed-error-${editorId}` : undefined} onkeydown={keydown} disabled={saving} spellcheck="false" autocomplete="off" />
   {:else}
     <button bind:this={trigger} type="button" class="elapsed-value" onclick={begin} disabled={disabled || $businessPending} aria-label={`调整已投入时长 ${formatClock(seconds)}`} title="点击调整已投入时长">{formatClock(seconds)}</button>
   {/if}
