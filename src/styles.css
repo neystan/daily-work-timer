@@ -1,5 +1,12 @@
 @layer reset, tokens, base, components, layout;
 
+/* 鼠标聚焦不显示外圈；键盘导航仍沿用各控件的可见焦点提示。 */
+:root[data-focus-input='pointer'] :focus {
+  outline: none !important;
+}
+:root[data-focus-input='pointer'] .field:focus:not([aria-invalid='true']) { border-color: transparent !important; }
+:root[data-focus-input='pointer'] .task-check input:focus-visible + .check-visual { outline: none !important; }
+
 @layer reset {
   *, *::before, *::after { box-sizing: border-box; }
   body, h1, h2, h3, p { margin: 0; }

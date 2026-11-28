@@ -78,7 +78,7 @@
   .switch[aria-checked="true"] .switch-track { background: var(--sage); }
   .switch[aria-checked="true"] .switch-thumb { transform: translateX(16px); background: var(--switch-thumb); }
   .switch-state { min-width: 40px; font-size: 12px; }
-  .switch:hover .switch-track { outline: 4px solid var(--sage-soft); }
+  .switch:hover .switch-track { filter: brightness(1.08); }
   .switch:active .switch-track { transform: scale(.97); }
   .switch:focus-visible { outline: 2px solid var(--sage); outline-offset: 4px; }
   .data-path { overflow-wrap: anywhere; user-select: text; }

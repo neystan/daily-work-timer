@@ -30,6 +30,11 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     const clockBefore = await evaluate(main, 'document.querySelector(".flip-clock").getBoundingClientRect().toJSON()');
     await screenshot(main, 'main-sidebar-closed-wide-1905x1005');
     await expandSidebar(main);
+    assert.equal(await evaluate(main, 'document.documentElement.dataset.focusInput'), 'pointer');
+    assert.equal(await evaluate(main, 'getComputedStyle(document.activeElement).outlineStyle'), 'none', '鼠标打开侧栏不留下焦点外圈');
+    await key(main, 'Tab');
+    assert.equal(await evaluate(main, 'document.documentElement.dataset.focusInput'), 'keyboard');
+    assert.equal(await evaluate(main, 'getComputedStyle(document.activeElement).outlineStyle'), 'solid', 'Tab导航仍有可见焦点');
     assert.deepEqual(await evaluate(main, 'document.querySelector(".flip-clock").getBoundingClientRect().toJSON()'), clockBefore, '宽屏展开侧栏不移动或缩放计时器');
     await screenshot(main, 'main-sidebar-open-wide-1905x1005');
     await click(main, '.sidebar-toggle');
@@ -68,6 +73,10 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     await expandSidebar(main);
     await click(main, '.sidebar-toolbar .button');
     await waitDOM(main, '!!document.querySelector(".task-editor[open]")', '新建任务弹窗');
+    assert.equal(await evaluate(main, 'getComputedStyle(document.querySelector("#task-title")).outlineStyle'), 'none', '鼠标打开的输入框不显示外围焦点光圈');
+    await click(main, '.task-editor button[type="submit"]');
+    await waitDOM(main, 'document.querySelector("#task-title").getAttribute("aria-invalid") === "true"', '空名称保留校验');
+    assert.equal(await evaluate(main, `(() => {const input=document.querySelector('#task-title');const probe=document.createElement('span');probe.style.color=getComputedStyle(document.documentElement).getPropertyValue('--danger').trim();return getComputedStyle(input).borderColor===probe.style.color;})()`), true, '移除焦点外圈仍保留输入错误边框');
     await fill(main, '#task-title', 'Rust 学习');
     await click(main, '.task-editor button[type="submit"]');
     await waitDOM(main, '!document.querySelector(".task-editor[open]")', '新建任务完成');
@@ -84,6 +93,7 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     assert.ok(heading.lamp.right <= heading.title.left, '指示灯位于任务名前');
     assert.ok(Math.abs(heading.lamp.y + heading.lamp.height / 2 - heading.title.y - heading.title.height / 2) < 2, '指示灯与名称垂直居中');
     assert.equal(await evaluate(main, 'document.activeElement?.dataset.focusKey'), 'main-timer-toggle');
+    assert.equal(await evaluate(main, 'getComputedStyle(document.activeElement).outlineStyle'), 'none', '鼠标开始后的主动聚焦不显示外围焦点光圈');
     recordId = active.activeRecordId;
     return { rustId, recordId, focus: 'main-timer-toggle' };
   });
@@ -247,6 +257,7 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     assert.deepEqual([...reordered].sort(), [...order].sort());
     await click(main, '.sidebar-row:last-child .task-menu-trigger');
     await waitDOM(main, '!!document.querySelector(".task-menu-options")', '底部菜单打开');
+    assert.equal(await evaluate(main, 'getComputedStyle(document.activeElement).outlineStyle'), 'none', '鼠标打开菜单后的主动聚焦不显示外围光圈');
     const geometry = await evaluate(main, '(() => { const menu=document.querySelector(".task-menu-options"),r=menu.getBoundingClientRect(); window.__qaMenuTrigger=document.querySelector(".sidebar-row:last-child .task-menu-trigger"); return {parent:menu.parentElement.tagName,rect:r.toJSON(),viewport:{width:innerWidth,height:innerHeight},hit:menu.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}; })()');
     assert.equal(geometry.parent, 'BODY'); assert.ok(geometry.hit); assert.ok(geometry.rect.top >= 0 && geometry.rect.bottom <= geometry.viewport.height);
     await screenshot(main, 'menu-bottom-dark-760x640');

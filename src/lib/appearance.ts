@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import { initializePointerFocus } from './pointer-focus.ts';
 
 export type AppearanceTheme = 'light' | 'dark';
 
@@ -69,6 +70,7 @@ export function initializeAppearance(): () => void {
   try { storage = window.localStorage; }
   catch { /* 存储受限时保留当前会话内的外观切换。 */ }
   appearance.initialize(storage, document.documentElement);
+  const stopPointerFocus = initializePointerFocus(document.documentElement, document);
 
   // 同源窗口修改或清空本地外观时同步显示，业务数据键保持独立。
   function handleStorage(event: StorageEvent) {
@@ -79,5 +81,5 @@ export function initializeAppearance(): () => void {
 
   window.addEventListener('storage', handleStorage);
   // 入口销毁时释放跨窗口监听。
-  return () => window.removeEventListener('storage', handleStorage);
+  return () => { window.removeEventListener('storage', handleStorage); stopPointerFocus(); };
 }
