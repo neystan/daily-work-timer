@@ -7,6 +7,7 @@
     "allow-native-open-timer",
     "allow-native-open-main",
     "allow-native-set-pinned",
+    "allow-native-set-widget-layout",
     "allow-native-runtime-info",
     "allow-native-probe-report",
     "allow-backend-snapshot",
@@ -18,6 +19,7 @@
     "allow-business-probe-failed-pause",
     "allow-business-probe-finish",
     "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

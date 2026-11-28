@@ -1,16 +1,30 @@
 <!-- Intent: keep the current task in view; Hierarchy: widget time and pause; Palette/Depth/Surfaces inherit shared paper system; Typography: Bahnschrift numerals; Spacing: 4px base and 24px preview surround. -->
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import TimerWidget from './components/TimerWidget.svelte';
   import { preview, previewElapsed, preferences, businessPending } from './lib/preview-store';
   import { businessError } from './lib/native-business';
   import { taskElapsedSeconds } from './lib/preview-display';
-  import { openMainWindow, setNativePinned } from './lib/native';
+  import { isDesktop, openMainWindow, setNativePinned, setNativeWidgetLayout, startNativeWidgetResize } from './lib/native';
+  import { createWidgetLayoutQueue } from './lib/widget-layout';
+  import type { WidgetEdge } from './lib/widget-layout';
 
   const task = $derived($preview.tasks.find((item) => item.id === ($preview.activeTaskId ?? $preview.selectedTaskId)) ?? $preview.tasks[0] ?? null);
   const elapsedSeconds = $derived(task ? taskElapsedSeconds(task, $preview, $previewElapsed) : 0);
   let windowError = $state('');
   let localPending = $state(false);
   const pending = $derived(localPending || $businessPending);
+  const native = isDesktop();
+  const layoutQueue = createWidgetLayoutQueue(setNativeWidgetLayout);
+  onDestroy(() => layoutQueue.dispose());
+  // 先落地展开尺寸，再启动原生边缘拉伸，防止两种尺寸请求相互覆盖。
+  async function resize(edge: WidgetEdge): Promise<void> {
+    await layoutQueue.flush();
+    await startNativeWidgetResize(edge);
+  }
+  // 窗口操作失败保留可访问提示，悬停操作仍可恢复主界面。
+  function showWindowError(error: unknown): void { windowError = businessError(error, '窗口调整未成功，请重试。'); }
+  // 更新置顶偏好，保存失败时恢复窗口原有状态。
   async function updatePin() {
     if (pending) return;
     localPending = true;
@@ -24,6 +38,7 @@
     } catch (error) { windowError = businessError(error, '置顶设置未成功，请重试。'); }
     finally { localPending = false; }
   }
+  // 开始暂停沿用唯一业务状态，避免窗口自身维护另一个计时器。
   async function toggle() {
     if (pending) return;
     localPending = true;
@@ -31,6 +46,7 @@
     catch (error) { windowError = businessError(error); }
     finally { localPending = false; }
   }
+  // 还原主窗口及之前保存的页面会话。
   async function openMain() {
     try { await openMainWindow(); windowError = ''; }
     catch { windowError = '主窗口暂时无法打开'; }
@@ -38,9 +54,8 @@
 </script>
 
 <svelte:head><title>时迹 · 悬浮计时窗</title></svelte:head>
-<main class="widget-stage" data-tauri-drag-region><TimerWidget {task} {elapsedSeconds} {pending} isRunning={$preview.isRunning} pinned={$preferences.pinned} ontoggle={toggle} onpin={updatePin} onopen={openMain} />{#if windowError}<span class="window-error" role="status" data-tauri-drag-region="deep">{windowError}</span>{/if}</main>
+<main class="widget-stage" data-tauri-drag-region><TimerWidget {task} {elapsedSeconds} {pending} {native} error={windowError} isRunning={$preview.isRunning} pinned={$preferences.pinned} ontoggle={toggle} onpin={updatePin} onopen={openMain} onlayout={(layout) => layoutQueue.request(layout)} onresize={resize} onerror={showWindowError} /></main>
 
 <style>
-  .widget-stage { min-height: 100dvh; display: grid; place-items: center; padding: 20px; background: var(--paper); }
-  .window-error { color: var(--danger); font-size: 11px; }
+  .widget-stage { min-height: 100dvh; display: grid; place-items: center; padding: 0; background: var(--paper); overflow: hidden; }
 </style>

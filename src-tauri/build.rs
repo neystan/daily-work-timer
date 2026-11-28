@@ -5,6 +5,7 @@ fn main() {
             "native_open_timer",
             "native_open_main",
             "native_set_pinned",
+            "native_set_widget_layout",
             "native_runtime_info",
             "native_probe_report",
             "backend_snapshot",

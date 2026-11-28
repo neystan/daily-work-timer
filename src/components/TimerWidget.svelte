@@ -1,18 +1,11 @@
-<!--
-  Intent: A person returning to their work can read the current task and pause in one click.
-  Hierarchy: The 40px clock leads; the 44px timer action follows; pin and open stay quiet.
-  Palette: Paper and graphite keep the desk calm, sage marks progress, ochre means overtime.
-  Depth: One restrained floating shadow gives the small window a clear edge above the desk.
-  Surfaces: Paper holds content; sage-soft is reserved for the pressed pin and running detail.
-  Typography: Bahnschrift tabular figures hold steady; 14px task and 12px metadata recede.
-  Spacing: A 4px grid, 16px side inset and fixed 44px controls protect the compact layout.
-  States: Shared Button owns hover/focus/disabled; local pressed feedback respects reduced motion.
--->
+<!-- 时间优先；悬停或键盘进入才展开操作，收起态仅保留紧贴数字的细边框。 -->
 <script lang="ts">
+  import { onMount, tick } from 'svelte';
   import { ArrowUpRight, Pause, Pin, Play } from '@lucide/svelte';
   import type { Task } from '../lib/types';
   import { formatClock } from '../lib/preview-model';
-  import Button from './Button.svelte';
+  import { resizeWidget, widgetFontSize, widgetIdleSize, widgetMinimumHeight } from '../lib/widget-layout';
+  import type { WidgetEdge, WidgetSize } from '../lib/widget-layout';
 
   interface Props {
     task: Task | null;
@@ -20,319 +13,182 @@
     isRunning: boolean;
     pinned: boolean;
     pending?: boolean;
+    native?: boolean;
+    error?: string;
     ontoggle: () => void;
     onpin: () => void;
     onopen: () => void;
+    onlayout?: (size: WidgetSize & { expanded: boolean }) => Promise<void>;
+    onresize?: (edge: WidgetEdge) => Promise<void>;
+    onerror?: (error: unknown) => void;
   }
+  let { task, elapsedSeconds: elapsedOverride, isRunning, pinned, pending = false, native = false, error = '', ontoggle, onpin, onopen, onlayout, onresize, onerror }: Props = $props();
+  let widget: HTMLElement;
+  let readout: HTMLSpanElement;
+  let hovered = $state(false);
+  let keyboardFocus = $state(false);
+  let touched = $state(false);
+  let closed = $state(false);
+  let resizing = $state(false);
+  let size = $state<WidgetSize>({ width: 232, height: 82 });
+  let measuredWidth = $state(124);
+  let keyboardInput = false;
+  let layoutBusy = false;
+  let alive = true;
+  let lastLayout = '';
+  let drag: { edge: WidgetEdge; x: number; y: number; size: WidgetSize; pointer: number } | null = null;
+  const edges: WidgetEdge[] = ['North', 'East', 'South', 'West', 'NorthEast', 'NorthWest', 'SouthEast', 'SouthWest'];
+  const elapsed = $derived(Math.max(0, elapsedOverride ?? task?.elapsedSeconds ?? 0));
+  const target = $derived(Math.max(1, (task?.targetMinutes ?? 0) * 60));
+  const overtime = $derived(task !== null && elapsed > target);
+  const clock = $derived(task ? formatClock(Math.abs(target - elapsed)) : '00:00');
+  const expanded = $derived(resizing || !closed && (hovered || keyboardFocus || touched || !!error));
+  const fontSize = $derived(widgetFontSize(size.width, clock.length));
+  const idleSize = $derived(widgetIdleSize(measuredWidth, fontSize));
+  const displayedSize = $derived(expanded ? size : idleSize);
+  const status = $derived(isRunning && task ? overtime ? '正在超时计时' : '正在计时' : '已暂停');
 
-  let { task, elapsedSeconds: elapsedOverride, isRunning, pinned, pending = false, ontoggle, onpin, onopen }: Props = $props();
+  $effect(() => {
+    clock; fontSize;
+    void tick().then(() => { if (alive && readout) measuredWidth = readout.getBoundingClientRect().width; });
+  });
+  $effect(() => {
+    const next = { ...displayedSize, expanded };
+    const key = `${next.width}/${next.height}/${next.expanded}`;
+    if (!native || !onlayout || resizing || key === lastLayout) return;
+    lastLayout = key;
+    layoutBusy = true;
+    void onlayout(next).catch((failure) => { if (alive) onerror?.(failure); }).finally(() => { layoutBusy = false; });
+  });
 
-  const targetSeconds = $derived(Math.max(1, (task?.targetMinutes ?? 0) * 60));
-  const elapsedSeconds = $derived(Math.max(0, elapsedOverride ?? task?.elapsedSeconds ?? 0));
-  const overtime = $derived(task !== null && elapsedSeconds > targetSeconds);
-  const clock = $derived(formatClock(Math.abs(targetSeconds - elapsedSeconds)));
-  const progress = $derived(Math.min(100, (elapsedSeconds / targetSeconds) * 80));
-  const status = $derived(isRunning ? '专注中' : elapsedSeconds > 0 ? '已暂停' : '待开始');
+  /** 指针进入展开；子按钮之间移动不会使操作区闪退。 */
+  function enter() { hovered = true; closed = false; }
+  /** 鼠标离开便收起，鼠标点击留下的焦点不阻碍收起。 */
+  function leave() { hovered = false; touched = false; }
+  /** 只有键盘引起的焦点才常驻展开。 */
+  function focusIn() { if (keyboardInput) { keyboardFocus = true; closed = false; } }
+  /** 焦点离开整个小窗时释放键盘展开。 */
+  function focusOut(event: FocusEvent) { if (!widget.contains(event.relatedTarget as Node | null)) keyboardFocus = false; }
+  /** 触屏点击时间展开控件，不干扰按钮自己的点击事件。 */
+  function touchExpand(event: PointerEvent) { if (event.pointerType === 'touch' && !(event.target as HTMLElement).closest('button,.resize-handle')) { touched = true; closed = false; } }
+  /** 记录输入方式，普通鼠标点击不产生持续的焦点展开状态。 */
+  function pointerInput() { keyboardInput = false; keyboardFocus = false; }
+  /** 收起时 Tab 直接展开并进入按钮，避免 inert 后的旧焦点跳到窗口外。 */
+  function keydown(event: KeyboardEvent) {
+    if (event.key === 'Tab') {
+      keyboardInput = true;
+      if (!expanded) {
+        event.preventDefault(); closed = false; keyboardFocus = true;
+        void tick().then(() => {
+          if (!alive) return;
+          const buttons = widget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
+          (event.shiftKey ? buttons[buttons.length - 1] : buttons[0])?.focus();
+        });
+      }
+    }
+    if (event.key === 'Escape' && (expanded || widget.contains(document.activeElement))) {
+      event.preventDefault(); finishResize(); closed = true; keyboardFocus = false; touched = false;
+      if (widget.contains(document.activeElement)) (document.activeElement as HTMLElement)?.blur();
+    }
+  }
+  /** 先展开再交给系统启动八方向缩放；浏览器预览使用同一最小尺寸。 */
+  async function beginResize(event: PointerEvent, edge: WidgetEdge) {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault(); event.stopPropagation();
+    closed = false; resizing = true;
+    drag = { edge, x: event.clientX, y: event.clientY, size: { ...size }, pointer: event.pointerId };
+    if (native && onresize) {
+      try { await tick(); await onlayout?.({ ...size, expanded: true }); await onresize(edge); }
+      catch (failure) { finishResize(); onerror?.(failure); }
+    } else (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+  /** 预览拖动按指针增量缩放；原生缩放由 Windows 维护窗口对边。 */
+  function move(event: PointerEvent) {
+    if (drag && !native && event.pointerId === drag.pointer) size = resizeWidget(drag.size, drag.edge, event.clientX - drag.x, event.clientY - drag.y, clock.length);
+    if (drag && native && event.buttons === 0) finishResize();
+  }
+  /** 结束或取消缩放，之后仍按鼠标是否停留决定展开。 */
+  function finishResize() { drag = null; resizing = false; }
+  /** 原生窗口被用户拉伸时保存展开尺寸，主动收起的 resize 不反向覆盖。 */
+  function viewportResize() {
+    if (!native || !expanded || layoutBusy) return;
+    size = { width: Math.max(180, window.innerWidth), height: Math.max(widgetMinimumHeight(window.innerWidth, clock.length), window.innerHeight) };
+  }
+  onMount(() => {
+    window.addEventListener('pointerdown', pointerInput, true);
+    window.addEventListener('keydown', keydown);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', finishResize);
+    window.addEventListener('pointercancel', finishResize);
+    window.addEventListener('blur', finishResize);
+    window.addEventListener('resize', viewportResize);
+    return () => {
+      alive = false;
+      window.removeEventListener('pointerdown', pointerInput, true);
+      window.removeEventListener('keydown', keydown);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finishResize);
+      window.removeEventListener('pointercancel', finishResize);
+      window.removeEventListener('blur', finishResize);
+      window.removeEventListener('resize', viewportResize);
+    };
+  });
 </script>
 
-<!-- Bare regions cover layout gaps; deep regions include only noninteractive copy/decorations. -->
-<section class="timer-widget" class:overtime class:running={isRunning && task !== null} aria-label="悬浮计时器" data-tauri-drag-region>
-  <header class="widget-header" data-tauri-drag-region>
-    <div class="task-copy" data-tauri-drag-region="deep">
-      {#if task}
-        <span class="task-title" title={task.title}>{task.title}</span>
-        <span class="task-state">
-          <span class="state-dot" aria-hidden="true"></span>{status}
-        </span>
-      {:else}
-        <span class="empty-heading">专注计时</span>
-      {/if}
-    </div>
-    <div class="quiet-controls" data-tauri-drag-region>
-      <Button
-        variant="ghost"
-        size="icon"
-        class={`widget-icon pin-control${pinned ? ' is-pinned' : ''}`}
-        aria-label={pinned ? '取消置顶' : '置顶计时器'}
-        aria-pressed={pinned}
-        title={pinned ? '取消置顶' : '置顶计时器'}
-        onclick={onpin}
-        disabled={pending}
-        data-tauri-drag-region="false"
-      >
-        <Pin size={16} strokeWidth={1.75} aria-hidden="true" />
-      </Button>
-      {#if task}
-        <Button
-          variant="ghost"
-          size="icon"
-          class="widget-icon open-control"
-          aria-label="打开主窗口"
-          title="打开主窗口"
-          onclick={onopen}
-          data-tauri-drag-region="false"
-        >
-          <ArrowUpRight size={18} strokeWidth={1.75} aria-hidden="true" />
-        </Button>
-      {/if}
+<!-- svelte-ignore a11y_no_noninteractive_tabindex (收起态以整个小窗作为键盘入口，聚焦后展开组内按钮。) -->
+<section bind:this={widget} class="timer-widget" class:expanded class:overtime class:running={isRunning && task !== null} class:resizing class:native
+  style:width={`${displayedSize.width}px`} style:height={`${displayedSize.height}px`} style:--widget-font-size={`${fontSize}px`}
+  role="group" aria-label={`悬浮计时器，${status}，聚焦可展开操作`} tabindex="0" data-tauri-drag-region
+  onpointerenter={enter} onpointerleave={leave} onpointerup={touchExpand} onfocusin={focusIn} onfocusout={focusOut}>
+  <header class="widget-header" inert={!expanded} data-tauri-drag-region>
+    <span class="state-dot" role="img" aria-label={status} data-tauri-drag-region="deep"></span>
+    <span class="task-title" title={task?.title ?? ''} data-tauri-drag-region="deep">{task?.title ?? '选择任务'}</span>
+    <div class="quiet-controls">
+      <button type="button" class="pin-control" aria-label={pinned ? '取消置顶' : '置顶计时器'} title={pinned ? '取消置顶' : '置顶计时器'} aria-pressed={pinned} onclick={onpin} disabled={pending} data-tauri-drag-region="false"><Pin size={15} strokeWidth={1.6} /></button>
+      <button type="button" class="open-control" aria-label="打开主窗口" title="打开主窗口" onclick={onopen} data-tauri-drag-region="false"><ArrowUpRight size={16} strokeWidth={1.6} /></button>
     </div>
   </header>
-
-  {#if task}
-    <div class="timer-row" data-tauri-drag-region>
-      <div class="clock-readout" data-tauri-drag-region="deep">
-        <span class="clock" class:long-clock={clock.length > 8} aria-label={`${overtime ? '超时' : '剩余'} ${clock}`}>{clock}</span>
-        <span class="clock-label">{overtime ? '超时' : '剩余'}</span>
-      </div>
-      <Button
-        variant="primary"
-        size="icon"
-        class="widget-icon timer-action"
-        aria-label={isRunning ? '暂停计时' : '开始计时'}
-        title={isRunning ? '暂停计时' : '开始计时'}
-        disabled={pending || task.availability !== 'active' && !isRunning}
-        onclick={ontoggle}
-        data-tauri-drag-region="false"
-      >
-        {#if isRunning}
-          <Pause size={19} strokeWidth={2} aria-hidden="true" />
-        {:else}
-          <Play size={18} strokeWidth={2} aria-hidden="true" />
-        {/if}
-      </Button>
-    </div>
-    <div
-      class="time-ruler"
-      role="img"
-      aria-label={`已用 ${formatClock(elapsedSeconds)}，目标 ${formatClock(targetSeconds)}${overtime ? '，已超时' : ''}`}
-      data-tauri-drag-region="deep"
-    >
-      <span class="ruler-track"></span>
-      <span class="ruler-fill" style:width={`${progress}%`}></span>
-      <span class="ruler-ticks"></span>
-      <span class="target-mark" title="计划目标"></span>
-    </div>
-  {:else}
-    <div class="empty-content" data-tauri-drag-region>
-      <p data-tauri-drag-region="deep">选择一个任务开始</p>
-      <Button variant="secondary" size="small" class="empty-open" onclick={onopen} data-tauri-drag-region="false">
-        打开主窗口<ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
-      </Button>
-    </div>
-  {/if}
+  <div class="timer-row" data-tauri-drag-region>
+    <span bind:this={readout} class="clock" role="timer" aria-live="off" aria-label={`${overtime ? '超时' : '剩余'} ${clock}`} data-tauri-drag-region="deep">{clock}</span>
+    <button type="button" class="timer-action" aria-label={isRunning ? '暂停计时' : '开始计时'} title={isRunning ? '暂停计时' : '开始计时'} onclick={ontoggle} disabled={pending || !task || task.availability !== 'active' && !isRunning} inert={!expanded} data-tauri-drag-region="false">
+      {#if isRunning}<Pause size={18} strokeWidth={1.8} />{:else}<Play size={18} strokeWidth={1.8} />{/if}
+    </button>
+  </div>
+  {#if error}<span class="window-error" role="status">{error}</span>{/if}
+  {#each edges as edge}<span class="resize-handle" data-edge={edge} aria-hidden="true" data-tauri-drag-region="false" onpointerdown={(event) => beginResize(event, edge)}></span>{/each}
 </section>
 
 <style>
-  .timer-widget {
-    box-sizing: border-box;
-    width: 304px;
-    max-width: 100%;
-    min-height: 136px;
-    padding: 8px 16px 16px;
-    color: var(--ink);
-    background: var(--paper);
-    border: 1px solid var(--rule);
-    border-radius: 16px;
-    box-shadow: var(--shadow-float);
-  }
-
-  .widget-header {
-    display: flex;
-    align-items: center;
-    min-height: 44px;
-    gap: 4px;
-  }
-
-  .task-copy {
-    display: flex;
-    flex: 1 1 0;
-    flex-direction: column;
-    justify-content: center;
-    min-width: 0;
-    gap: 4px;
-  }
-
-  .task-title {
-    overflow: hidden;
-    color: var(--ink);
-    font-size: 14px;
-    font-weight: 600;
-    line-height: 20px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .task-state,
-  .empty-heading {
-    color: var(--ink-secondary);
-    font-size: 12px;
-    font-weight: 400;
-    line-height: 16px;
-  }
-
-  .task-state {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .state-dot {
-    width: 4px;
-    height: 4px;
-    flex: 0 0 4px;
-    border-radius: 50%;
-    background: var(--ink-muted);
-  }
-
-  .running .state-dot {
-    background: var(--sage);
-  }
-
-  .quiet-controls {
-    display: flex;
-    flex: 0 0 auto;
-    gap: 0;
-  }
-
-  .timer-widget :global(.widget-icon) {
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-    min-height: 44px;
-    padding: 0;
-    flex-shrink: 0;
-  }
-
-  .timer-widget :global(.pin-control),
-  .timer-widget :global(.open-control) {
-    color: var(--ink-muted);
-  }
-
-  .timer-widget :global(.pin-control.is-pinned) {
-    color: var(--sage);
-    background: var(--sage-soft);
-  }
-
-  .timer-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    min-height: 48px;
-  }
-
-  .clock-readout {
-    display: flex;
-    align-items: baseline;
-    flex: 1 1 0;
-    min-width: 0;
-    gap: 8px;
-    white-space: nowrap;
-  }
-
-  .clock {
-    font-family: Bahnschrift, 'Segoe UI Variable Text', sans-serif;
-    font-size: 40px;
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: -1.2px;
-    line-height: 1;
-  }
-
-  .clock.long-clock {
-    font-size: 32px;
-  }
-
-  .clock-label {
-    color: var(--ink-secondary);
-    font-size: 12px;
-    line-height: 16px;
-  }
-
-  .overtime .clock,
-  .overtime .clock-label {
-    color: var(--ochre);
-  }
-
-  .time-ruler {
-    position: relative;
-    height: 12px;
-    margin-top: 4px;
-  }
-
-  .ruler-track,
-  .ruler-fill {
-    position: absolute;
-    top: 5px;
-    left: 0;
-    height: 3px;
-    border-radius: 1px;
-  }
-
-  .ruler-track {
-    width: 100%;
-    background: var(--rule);
-  }
-
-  .ruler-fill {
-    background: var(--sage);
-  }
-
-  .ruler-ticks {
-    position: absolute;
-    inset: 3px 0 4px;
-    background: repeating-linear-gradient(to right, var(--paper) 0 1px, transparent 1px 8px);
-    opacity: 0.75;
-  }
-
-  .target-mark {
-    position: absolute;
-    top: 1px;
-    bottom: 0;
-    left: 80%;
-    width: 1px;
-    background: var(--ink-secondary);
-  }
-
-  .overtime .ruler-fill {
-    background: var(--ochre);
-  }
-
-  .empty-content {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 60px;
-    gap: 8px;
-  }
-
-  .empty-content p {
-    margin: 0;
-    color: var(--ink-secondary);
-    font-size: 13px;
-    line-height: 20px;
-  }
-
-  .timer-widget :global(.empty-open) {
-    min-height: 44px;
-    flex-shrink: 0;
-    gap: 4px;
-    padding-inline: 8px;
-    font-size: 12px;
-  }
-
-  .timer-widget :global(.widget-icon:not(:disabled):active) {
-    transform: scale(0.97);
-  }
-
-  .timer-widget :global(.widget-icon:disabled),
-  .timer-widget :global(.empty-open:disabled) {
-    cursor: not-allowed;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .timer-widget :global(.widget-icon:not(:disabled):active) {
-      transform: none;
-    }
-  }
+  .timer-widget { position: relative; flex: 0 0 auto; box-sizing: border-box; padding: 8px 12px; color: var(--ink); background: var(--paper); border: 1px solid color-mix(in srgb, var(--ink) 22%, transparent); border-radius: 9px; user-select: none; isolation: isolate; transition: width 160ms ease-out, height 160ms ease-out; }
+  .timer-widget.native { width: 100% !important; height: 100dvh !important; transition: none; }
+  .widget-header { display: flex; align-items: center; gap: 7px; min-width: 0; height: 22px; opacity: 0; visibility: hidden; transition: opacity 120ms ease-out; }
+  .expanded .widget-header { opacity: 1; visibility: visible; }
+  .task-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 18px; font-weight: 500; }
+  .state-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: var(--paused-indicator); opacity: .65; }
+  .running .state-dot { opacity: 1; background: var(--indicator-running); box-shadow: 0 0 5px color-mix(in srgb, var(--indicator-running) 55%, transparent); }
+  .running.overtime .state-dot { background: var(--indicator-overtime); box-shadow: 0 0 5px color-mix(in srgb, var(--indicator-overtime) 55%, transparent); }
+  .quiet-controls { display: flex; gap: 2px; margin-right: -4px; flex: 0 0 auto; }
+  button { display: inline-flex; align-items: center; justify-content: center; padding: 0; width: 24px; height: 24px; border: 0; border-radius: 4px; color: var(--ink-secondary); background: transparent; }
+  button:hover { color: var(--ink); background: var(--hover); }
+  button:disabled { opacity: .45; }
+  .pin-control[aria-pressed='true'] { color: var(--accent); }
+  .timer-row { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
+  .expanded .timer-row { inset: 32px 12px 6px; justify-content: space-between; }
+  .clock { display: block; flex: 0 0 auto; min-width: 0; font-family: var(--digits); font-variant-numeric: tabular-nums; font-size: var(--widget-font-size); font-weight: 400; line-height: 1.15; letter-spacing: 0; white-space: nowrap; transform: translateY(.08em); }
+  .expanded .clock { transform: none; }
+  .overtime .clock { color: var(--overtime); }
+  .timer-action { display: none; width: 28px; height: 30px; flex: 0 0 28px; color: var(--accent); }
+  .expanded .timer-action { display: inline-flex; }
+  .window-error { position: absolute; inset: auto 6px 0; z-index: 8; max-height: 32px; overflow: auto; color: var(--danger); background: var(--paper); font-size: 11px; }
+  .resize-handle { position: absolute; z-index: 5; touch-action: none; }
+  [data-edge='North'] { left: 8px; right: 8px; top: 0; height: 5px; cursor: n-resize; }
+  [data-edge='South'] { left: 8px; right: 8px; bottom: 0; height: 5px; cursor: s-resize; }
+  [data-edge='East'] { top: 8px; bottom: 8px; right: 0; width: 5px; cursor: e-resize; }
+  [data-edge='West'] { top: 8px; bottom: 8px; left: 0; width: 5px; cursor: w-resize; }
+  [data-edge='NorthEast'] { right: 0; top: 0; width: 9px; height: 9px; cursor: ne-resize; }
+  [data-edge='NorthWest'] { left: 0; top: 0; width: 9px; height: 9px; cursor: nw-resize; }
+  [data-edge='SouthEast'] { right: 0; bottom: 0; width: 9px; height: 9px; cursor: se-resize; }
+  [data-edge='SouthWest'] { left: 0; bottom: 0; width: 9px; height: 9px; cursor: sw-resize; }
+  .resizing { transition: none; }
+  @media (prefers-reduced-motion: reduce) { .timer-widget, .widget-header { transition: none; } }
 </style>

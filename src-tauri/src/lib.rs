@@ -213,12 +213,12 @@ fn apply_window_mode(
             // Clear the main minimum before assigning the smaller widget size.
             native(window.set_min_size(None::<LogicalSize<f64>>))?;
             native(window.set_decorations(false))?;
-            native(window.set_resizable(false))?;
+            native(window.set_resizable(true))?;
             native(window.set_always_on_top(pinned))?;
             // Keep a taskbar recovery path for the undecorated widget as well.
             native(window.set_skip_taskbar(false))?;
             native(window.set_title("时迹 · 悬浮窗"))?;
-            native(window.set_size(LogicalSize::new(344.0, 176.0)))?;
+            native(window.set_size(LogicalSize::new(160.0, 52.0)))?;
             let position = if state.timer_position_valid.load(Ordering::SeqCst) {
                 Some(state.timer_position.load(Ordering::SeqCst))
             } else if state.main_position_valid.load(Ordering::SeqCst) {
@@ -374,6 +374,61 @@ async fn native_set_pinned(app: AppHandle, pinned: bool) -> Result<(), String> {
         native(window.set_always_on_top(pinned))?;
     }
     *saved = pinned;
+    Ok(())
+}
+
+// 只在小窗模式下应用内容尺寸，和模式切换共用锁，迟到的请求不能缩小主窗口。
+#[tauri::command]
+async fn native_set_widget_layout(
+    app: AppHandle,
+    width: f64,
+    height: f64,
+    expanded: bool,
+) -> Result<(), String> {
+    if !width.is_finite()
+        || !height.is_finite()
+        || !(64.0..=16384.0).contains(&width)
+        || !(36.0..=16384.0).contains(&height)
+    {
+        return Err("小窗尺寸无效。".into());
+    }
+    let state = app.state::<ShellState>();
+    let _lock = state
+        .timer_pinned
+        .lock()
+        .map_err(|error| error.to_string())?;
+    if state.exiting.load(Ordering::SeqCst)
+        || WindowModeChange::from_packed(state.window_mode.load(Ordering::SeqCst)).mode
+            != WindowMode::Timer
+    {
+        return Ok(());
+    }
+    let window = app
+        .get_webview_window(MAIN_WINDOW)
+        .ok_or_else(|| "小窗暂时无法调整。".to_string())?;
+    let scale = native(window.scale_factor())?;
+    let old_size = native(window.inner_size())?;
+    let old_position = native(window.outer_position())?;
+    let minimum = if expanded {
+        LogicalSize::new(180.0, 72.0)
+    } else {
+        LogicalSize::new(64.0, 36.0)
+    };
+    let size = LogicalSize::new(width.max(minimum.width), height.max(minimum.height));
+    // 系统拉伸后的尺寸已匹配时只更新下限，避免 resize 事件再触发同一轮设置。
+    if (old_size.width as f64 / scale - size.width).abs() < 0.8
+        && (old_size.height as f64 / scale - size.height).abs() < 0.8
+    {
+        return native(window.set_min_size(Some(minimum)));
+    }
+    native(window.set_min_size(None::<LogicalSize<f64>>))?;
+    native(window.set_size(size))?;
+    native(window.set_min_size(Some(minimum)))?;
+    // 展开与收起共用中心，鼠标不会因窗口边缘位移反复触发悬停。
+    native(window.set_position(PhysicalPosition::new(
+        old_position.x + ((old_size.width as f64 - size.width * scale) / 2.0).round() as i32,
+        old_position.y + ((old_size.height as f64 - size.height * scale) / 2.0).round() as i32,
+    )))?;
     Ok(())
 }
 #[tauri::command]
@@ -543,6 +598,7 @@ fn run_with_options(output: Option<(PathBuf, u64, bool)>, business_output: Optio
             native_open_timer,
             native_open_main,
             native_set_pinned,
+            native_set_widget_layout,
             native_runtime_info,
             probe::native_probe_report,
             business_bridge::backend_snapshot,

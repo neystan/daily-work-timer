@@ -291,9 +291,27 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
   await check('独立timer.html小窗继承相同隔离上下文深色主题', async () => {
     const timer = await createPage(new URL('timer.html', baseUrl).href, 380, 260);
     await waitDOM(timer, '!!document.querySelector(".timer-widget")', '独立计时小窗');
+    await waitDOM(timer, 'document.querySelector(".timer-widget").getBoundingClientRect().width-document.querySelector(".clock").getBoundingClientRect().width<=18', '文字测量及收起过渡完成');
     assert.equal(await evaluate(timer, 'document.documentElement.dataset.theme'), 'dark');
     assert.equal((await state(timer)).activeTaskId, rustId);
-    await screenshot(timer, 'timer-window-dark-380x260');
+    const idle = await evaluate(timer, `(() => {const widget=document.querySelector('.timer-widget'),clock=widget.querySelector('.clock');return {frame:widget.getBoundingClientRect().toJSON(),clock:clock.getBoundingClientRect().toJSON(),border:getComputedStyle(widget).borderWidth,expanded:widget.classList.contains('expanded')};})()`);
+    assert.equal(idle.expanded, false);
+    assert.equal(idle.border, '1px');
+    assert.ok(idle.frame.width - idle.clock.width <= 18, '细边框紧贴数字');
+    assert.ok(Math.abs(idle.frame.x + idle.frame.width / 2 - idle.clock.x - idle.clock.width / 2) < 1, '时间水平居中');
+    await screenshot(timer, 'timer-window-idle-dark-380x260');
+    const point = { x: idle.frame.x + idle.frame.width / 2, y: idle.frame.y + idle.frame.height / 2 };
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point, button: 'none' }, timer);
+    await waitDOM(timer, 'document.querySelector(".timer-widget").classList.contains("expanded")', '悬停展开小窗');
+    await click(timer, '.pin-control');
+    await screenshot(timer, 'timer-window-expanded-dark-380x260');
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2, button: 'none' }, timer);
+    await waitDOM(timer, '!document.querySelector(".timer-widget").classList.contains("expanded")', '鼠标点击后移开仍收起');
+    assert.equal(await evaluate(timer, 'document.querySelectorAll(".resize-handle").length'), 8);
+    await key(timer, 'Tab');
+    await waitDOM(timer, 'document.querySelector(".timer-widget").classList.contains("expanded")', '键盘进入展开操作');
+    await key(timer, 'Escape');
+    await waitDOM(timer, '!document.querySelector(".timer-widget").classList.contains("expanded")', 'Escape收起小窗');
     return { theme: 'dark', activeTaskId: rustId, viewport: [380, 260] };
   });
 
