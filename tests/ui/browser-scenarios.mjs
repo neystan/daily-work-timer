@@ -132,21 +132,63 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     return { taskId: rustId, recordId, viewPreservedRunningTask: true, sidebarCompletionPaused: true, creditSeconds: credits[0].durationSeconds };
   });
 
-  await check('设置浅深色即时切换并在重载后保留', async () => {
-    await navigate(main, '设置');
-    await waitDOM(main, '!!document.querySelector(".theme-options")', '设置外观控件');
+  await check('主区切换外观并保留，设置全宽同行且仅设置可改声音', async () => {
+    await navigate(main, '计时');
+    await waitDOM(main, '!!document.querySelector(".focus-footer .theme-options")', '主区外观控件');
+    assert.equal(await evaluate(main, '!!document.querySelector(".work-sound")'), false);
+    const beforeAppearance = await state(main);
+    const preferencesBefore = await evaluateModule(main, '/src/lib/preview-store.ts', 'return module.preview.snapshot().preferences;');
     await click(main, '.theme-options button:nth-child(2)');
     assert.equal(await evaluate(main, 'document.documentElement.dataset.theme'), 'dark');
-    await screenshot(main, 'settings-theme-dark-1180x850');
+    await screenshot(main, 'main-theme-dark-1180x850');
     await click(main, '.theme-options button:nth-child(1)');
     assert.equal(await evaluate(main, 'document.documentElement.dataset.theme'), 'light');
     await click(main, '.theme-options button:nth-child(2)');
+    assert.deepEqual(await state(main), beforeAppearance, '主区切换主题不改变任务或记录');
+    assert.deepEqual(await evaluateModule(main, '/src/lib/preview-store.ts', 'return module.preview.snapshot().preferences;'), preferencesBefore, '外观切换不改声音或业务设置');
     assert.equal(await evaluate(main, 'localStorage.getItem("daily-work-timer.ui.theme.v1")'), 'dark');
     await evaluate(main, 'window.__uiReloadMarker = true');
     await command('Page.reload', {}, main);
     await waitDOM(main, 'window.__uiReloadMarker !== true && document.readyState === "complete" && !!document.querySelector(".focus-timer-toggle")', '重载完成');
     assert.equal(await evaluate(main, 'document.documentElement.dataset.theme'), 'dark');
-    return { themeAfterReload: 'dark', savedKey: 'daily-work-timer.ui.theme.v1' };
+
+    await navigate(main, '设置');
+    await waitDOM(main, '!!document.querySelector("#time-zone-select")', '设置时区控件');
+    assert.equal(await evaluate(main, '!!document.querySelector(".settings-view .theme-options")'), false, '设置中移除外观控制');
+    assert.equal(await evaluate(main, '!!document.querySelector("#pin-label")'), false, '设置中移除置顶控制');
+    assert.equal(await evaluate(main, '!!document.querySelector("#time-zone-search")'), false, '时区不再单独显示搜索输入');
+    assert.equal(await evaluate(main, 'document.querySelectorAll(".settings-view button[role=switch]").length'), 1, '仅保留声音开关');
+    const settingsBefore = await state(main);
+    await click(main, '.settings-view button[role=switch]');
+    assert.equal(await evaluateModule(main, '/src/lib/preview-store.ts', 'return module.preview.snapshot().preferences.soundEnabled;'), !preferencesBefore.soundEnabled);
+    await click(main, '.settings-view button[role=switch]');
+    assert.deepEqual(await evaluateModule(main, '/src/lib/preview-store.ts', 'return module.preview.snapshot().preferences;'), preferencesBefore);
+    const zoneBefore = preferencesBefore.timeZone ?? 'system';
+    const zoneNext = zoneBefore === 'Asia/Shanghai' ? 'America/New_York' : 'Asia/Shanghai';
+    await evaluate(main, `(() => {const select=document.querySelector('#time-zone-select');select.value=${JSON.stringify(zoneNext)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await waitUntil(async () => (await evaluateModule(main, '/src/lib/preview-store.ts', 'return module.preview.snapshot().preferences.timeZone;')) === zoneNext, '时区选择保存');
+    assert.deepEqual(await state(main), settingsBefore, '改变时区不改已有任务和记录的时间');
+    await evaluate(main, `(() => {const select=document.querySelector('#time-zone-select');select.value=${JSON.stringify(zoneBefore)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await waitUntil(async () => ((await evaluateModule(main, '/src/lib/preview-store.ts', 'return module.preview.snapshot().preferences.timeZone;')) ?? 'system') === zoneBefore, '恢复原时区');
+    const layout = await evaluate(main, `(() => {const content=document.querySelector('.daily-content');const style=getComputedStyle(content);const view=document.querySelector('.settings-view').getBoundingClientRect();const row=document.querySelector('.time-zone-row').getBoundingClientRect();const label=document.querySelector('#time-zone-label').getBoundingClientRect();const select=document.querySelector('#time-zone-select').getBoundingClientRect();return {availableWidth:content.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),view:view.toJSON(),row:row.toJSON(),label:label.toJSON(),select:select.toJSON()};})()`);
+    assert.ok(layout.view.width >= layout.availableWidth - 2, '设置页铺满可用内容宽度');
+    assert.ok(layout.row.width >= layout.view.width - 2, '时区设置行铺满页面');
+    assert.ok(layout.select.left >= layout.label.right && layout.select.right <= layout.row.right, '时区下拉框在名称右侧');
+    assert.ok(Math.abs(layout.select.y + layout.select.height / 2 - layout.label.y - layout.label.height / 2) < 3, '时区名称和下拉框保持一行居中');
+    assert.deepEqual(await evaluate(main, '[...document.querySelectorAll(".data-section .button")].map(button=>button.textContent.trim())'), ['导出数据', '导入数据']);
+    await screenshot(main, 'settings-theme-dark-1180x850');
+    await viewport(main, 760, 640);
+    assert.ok(await evaluate(main, 'document.documentElement.scrollWidth <= innerWidth && document.querySelector(".daily-content").scrollWidth <= document.querySelector(".daily-content").clientWidth'), '最小设置窗口无横向溢出');
+    const narrowZone = await evaluate(main, `(() => {const label=document.querySelector('#time-zone-label').getBoundingClientRect();const select=document.querySelector('#time-zone-select').getBoundingClientRect();return {label:label.toJSON(),select:select.toJSON()};})()`);
+    assert.ok(narrowZone.select.left >= narrowZone.label.right && Math.abs(narrowZone.select.y + narrowZone.select.height / 2 - narrowZone.label.y - narrowZone.label.height / 2) < 3, '最小窗口时区仍为一行');
+    await screenshot(main, 'settings-theme-dark-760x640');
+    await evaluateModule(main, '/src/lib/appearance.ts', 'module.appearance.setTheme("light");');
+    await screenshot(main, 'settings-theme-light-760x640');
+    await viewport(main, 1180, 850);
+    await screenshot(main, 'settings-theme-light-1180x850');
+    await evaluateModule(main, '/src/lib/appearance.ts', 'module.appearance.setTheme("dark");');
+    await navigate(main, '计时');
+    return { themeAfterReload: 'dark', savedKey: 'daily-work-timer.ui.theme.v1', settingsFullWidth: true, timeZoneSingleRow: true, layout, narrowZone };
   });
 
   await check('深色展开侧栏常用尺寸与最小尺寸', async () => {

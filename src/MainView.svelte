@@ -1,7 +1,7 @@
 <!-- 已确认主界面：左侧任务栏、居中机械翻页、单一计时视图；沿用Rust唯一业务状态。 -->
 <script lang="ts">
   import { onMount, tick, untrack, setContext } from 'svelte';
-  import { Clock3, History, Settings, Plus, PanelTop, Volume2, VolumeX, Check, X, ChevronLeft, ChevronRight } from '@lucide/svelte';
+  import { Clock3, History, Settings, Plus, PanelTop, Sun, Moon, Check, X, ChevronLeft, ChevronRight } from '@lucide/svelte';
   import Button from './components/Button.svelte';
   import TaskList from './components/TaskList.svelte';
   import FocusTimer from './components/FocusTimer.svelte';
@@ -16,6 +16,8 @@
   import { createSurfaceClock, SURFACE_ELAPSED } from './lib/display-clock';
   import { openTimerWindow, setNativePinned } from './lib/native';
   import { calendarDay } from './lib/calendar-clock';
+  import { appearance } from './lib/appearance';
+  import type { AppearanceTheme } from './lib/appearance';
   import { formatHeaderDateTime, timeZoneLabel, resolveTimeZone } from './lib/time-zone';
   import type { Task, TaskDraft, ManualRecordDraft } from './lib/types';
 
@@ -143,16 +145,9 @@
     catch { notify('桌面小窗暂时无法打开，请稍后重试。', true); }
   }
 
-  async function changePin(value: boolean) {
-    if (pending) return;
-    const previous = $preferences.pinned;
-    localPending = true;
-    try {
-      await setNativePinned(value);
-      try { await preview.setPreferences({ pinned: value }); }
-      catch (error) { await setNativePinned(previous); throw error; }
-    } catch (error) { notify(businessError(error, '置顶设置未成功，请重试。'), true); }
-    finally { localPending = false; }
+  // 外观在主区直接切换，独立保存失败时提示，保留当前会话的选择。
+  function changeAppearance(theme: AppearanceTheme) {
+    if (!appearance.setTheme(theme)) notify('外观已切换，暂未保存。请重试。', true);
   }
 
   async function exportData() {
@@ -284,7 +279,13 @@
               <section class="work-empty"><p>暂无任务</p><Button variant="primary" onclick={() => editTask(null)}><Plus size={16} />新建任务</Button></section>
             {/if}
           </div>
-          <footer class="focus-footer"><div class="focus-total"><span>今日累计</span><strong><TodayDuration /></strong></div><button class="work-sound" disabled={pending} onclick={() => runAction(() => preview.setPreferences({ soundEnabled: !$preferences.soundEnabled }))} aria-pressed={$preferences.soundEnabled}>{#if $preferences.soundEnabled}<Volume2 size={16} /><span>声音提醒已开启</span>{:else}<VolumeX size={16} /><span>声音提醒已关闭</span>{/if}</button></footer>
+          <footer class="focus-footer">
+            <div class="focus-total"><span>今日累计</span><strong><TodayDuration /></strong></div>
+            <div class="theme-options" role="group" aria-label="外观">
+              <button type="button" aria-pressed={$appearance === 'light'} onclick={() => changeAppearance('light')}><Sun size={16} />浅色</button>
+              <button type="button" aria-pressed={$appearance === 'dark'} onclick={() => changeAppearance('dark')}><Moon size={16} />深色</button>
+            </div>
+          </footer>
         </div>
       {:else if screen === 'history'}
         {#await import('./components/HistoryView.svelte') then { default: HistoryView }}
@@ -292,7 +293,7 @@
         {/await}
       {:else}
         {#await import('./components/SettingsView.svelte') then { default: SettingsView }}
-          <SettingsView {pending} timeZone={$preferences.timeZone} dataFile={$businessMetadata.dataFile} nativeMode={nativeBusinessMode} soundEnabled={$preferences.soundEnabled} pinned={$preferences.pinned} onsoundchange={(value) => runAction(() => preview.setPreferences({ soundEnabled: value }))} onpinchange={changePin} ontimezonechange={(value) => runAction(async () => { await preview.setPreferences({ timeZone: value }); notify('时区已更新'); })} onexport={exportData} onimport={chooseImport} />
+          <SettingsView {pending} timeZone={$preferences.timeZone} dataFile={$businessMetadata.dataFile} nativeMode={nativeBusinessMode} soundEnabled={$preferences.soundEnabled} onsoundchange={(value) => runAction(() => preview.setPreferences({ soundEnabled: value }))} ontimezonechange={(value) => runAction(async () => { await preview.setPreferences({ timeZone: value }); notify('时区已更新'); })} onexport={exportData} onimport={chooseImport} />
         {/await}
       {/if}
     </main>
@@ -336,9 +337,10 @@
   .with-sidebar .focus-footer { margin-left: calc(var(--sidebar-width) + 24px); }
   .focus-total { display: flex; align-items: baseline; gap: 12px; color: var(--ink-secondary); white-space: nowrap; }
   .focus-total strong { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
-  .work-sound { min-height: 44px; display: inline-flex; align-items: center; gap: 8px; padding: 0 8px; color: var(--ink-secondary); border-radius: var(--radius-control); }
-  .work-sound:hover { background: var(--field); color: var(--ink); }
-  .work-sound:disabled { opacity: .5; }
+  .theme-options { display: inline-flex; flex-shrink: 0; gap: 4px; padding: 3px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--subtle); }
+  .theme-options button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 76px; min-height: 36px; padding: 6px 10px; border: 1px solid transparent; border-radius: 4px; color: var(--secondary); }
+  .theme-options button:hover { color: var(--ink); background: var(--hover); }
+  .theme-options button[aria-pressed='true'] { color: var(--ink); background: var(--surface); border-color: var(--rule); }
   .task-sidebar { position: absolute; z-index: 4; inset: 0 auto 0 0; width: var(--sidebar-width); min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--rule); background: var(--page); box-shadow: var(--shadow-float); }
   .sidebar-heading { min-height: 64px; padding: 0 20px; display: flex; align-items: center; flex-shrink: 0; }
   .sidebar-toggle { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0; white-space: nowrap; }
