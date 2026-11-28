@@ -22,6 +22,7 @@
     todaySeconds: $businessMetadata.todaySeconds, updatedAt: $businessMetadata.updatedAt,
   }, Math.max($calendarDay.now, $businessMetadata.updatedAt + extraSeconds * 1000), $preferences.timeZone));
   const previewExtra = $derived(allocationElapsed($calendarDay.date, $businessMetadata.updatedAt, extraSeconds, $preferences.timeZone));
+  const total = $derived(nativeBusinessMode ? nativeSeconds : seconds + previewExtra);
 </script>
 
-{formatClock(nativeBusinessMode ? nativeSeconds : seconds + previewExtra)}
+{total < 0 ? '−' : ''}{formatClock(Math.abs(total))}

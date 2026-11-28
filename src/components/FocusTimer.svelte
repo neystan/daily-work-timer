@@ -11,6 +11,7 @@
   import { formatTargetDuration } from '../lib/target-duration';
   import type { Task } from '../lib/types';
   import FlipClock from './FlipClock.svelte';
+  import ElapsedEditor from './ElapsedEditor.svelte';
 
   let { task, visible = true, onstarted }: { task: Task; visible?: boolean; onstarted?: () => void } = $props();
   const surfaceElapsed = getContext<Readable<number> | undefined>(SURFACE_ELAPSED) ?? previewElapsed;
@@ -93,7 +94,7 @@
   </div>
 
   <div class="focus-timer-progress" aria-label={`已投入${formatDuration(elapsedSeconds)}，目标${targetDuration}`}>
-    <div class="focus-timer-progress-values"><span>已投入 <b>{formatClock(elapsedSeconds)}</b></span><span>目标 {targetDuration}</span></div>
+    <div class="focus-timer-progress-values"><span>已投入 <ElapsedEditor taskId={task.id} seconds={elapsedSeconds} disabled={pending || task.availability !== 'active'} /></span><span>目标 {targetDuration}</span></div>
   </div>
   </div>
   </div>
@@ -118,7 +119,7 @@
   .focus-timer-ring-track { stroke: var(--rule); }
   .focus-timer-ring-value { stroke: var(--sage); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; }
   .focus-timer-face-content { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(12px, 3cqmin, 26px); }
-  .focus-timer-context { width: 80%; min-width: 0; text-align: center; }
+  .focus-timer-context { width: 80%; min-width: 0; text-align: center; transform: translateY(clamp(-18px, -2.5cqmin, -8px)); }
   .focus-timer-heading { display: flex; align-items: center; justify-content: center; gap: 14px; min-width: 0; }
   .focus-timer-title {
     display: block;
@@ -138,8 +139,8 @@
     white-space: nowrap;
   }
   .focus-timer-status { display: block; flex: 0 0 10px; width: 10px; height: 10px; border: 1px solid var(--paused-indicator-border); border-radius: 50%; background: var(--paused-indicator); }
-  .focus-timer-status.is-running { background: var(--indicator-running); border-color: var(--indicator-running); }
-  .focus-timer-status.is-overtime { background: var(--indicator-overtime); border-color: var(--indicator-overtime); }
+  .focus-timer-status.is-running { background: var(--indicator-running); border-color: var(--indicator-running); box-shadow: 0 0 7px color-mix(in srgb, var(--indicator-running) 65%, transparent); }
+  .focus-timer-status.is-overtime { background: var(--indicator-overtime); border-color: var(--indicator-overtime); box-shadow: 0 0 7px color-mix(in srgb, var(--indicator-overtime) 65%, transparent); }
   .focus-timer-clock-stage { --focus-clock-width: min(88cqw, 88cqh); display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; min-width: 0; }
   .focus-timer-controls { display: flex; align-items: center; justify-content: center; gap: 12px; flex-shrink: 0; }
   .focus-timer-controls button {
@@ -162,7 +163,7 @@
   .focus-timer-controls button:disabled { opacity: .5; }
   .focus-timer-progress { width: 70%; flex-shrink: 0; }
   .focus-timer-progress-values { display: flex; justify-content: center; gap: 24px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .focus-timer-progress-values b { color: var(--ink); font-weight: 500; }
+  .focus-timer-progress-values :global(.elapsed-value) { color: var(--ink); font-weight: 500; }
   .focus-timer-error { position: absolute; bottom: 0; width: min(100%, 480px); padding: 8px; color: var(--danger); background: var(--page); text-align: center; overflow-wrap: anywhere; }
   .is-overtime .focus-timer-ring-value { stroke: var(--overtime, #c49b78); }
   @container (max-width: 440px) {

@@ -10,8 +10,8 @@ export interface HistoryRow {
 interface HistoryOptions { mode: 'date' | 'task' | 'all'; selectedDate: string; selectedTask: string }
 function allocations(record: StudyRecord, timeZone = 'system') {
   if (record.allocations?.length) return record.allocations;
-  // 完成补时是瞬时额度，全部归点击日期，不虚构延伸至次日的学习区间。
-  if (record.source === 'completion') return [{
+  // 补时和正负修正都是瞬时额度，归操作日期，不虚构学习区间。
+  if (record.source === 'completion' || record.source === 'adjustment') return [{
     date: zonedDate(record.startedAt, timeZone), startedAt: record.startedAt, durationSeconds: record.durationSeconds,
   }];
   // Old browser-only snapshots did not carry exact instants or actual timer fragments.

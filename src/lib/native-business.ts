@@ -25,6 +25,7 @@ export interface NativeSource {
 export type BusinessAction =
   | { type: 'select' | 'complete' | 'finish' | 'removeTask' | 'removeRecord'; id: string }
   | { type: 'toggle'; id?: string }
+  | { type: 'setElapsed'; id: string; seconds: number }
   | { type: 'saveTask'; draft: TaskDraft; id?: string }
   | { type: 'saveRecord'; draft: ManualRecordDraft; id?: string }
   | { type: 'reorder'; source: string; target: string }

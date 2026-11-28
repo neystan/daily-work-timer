@@ -5,7 +5,7 @@
   import { SURFACE_ELAPSED } from '../lib/display-clock';
   import { previewElapsed, businessMetadata, preferences } from '../lib/preview-store';
   import { allocationElapsed } from '../lib/history-projection';
-  import { formatDuration } from '../lib/preview-model';
+  import { formatRecordDuration as formatDuration } from '../lib/record-duration';
   let { seconds, date }: { seconds: number; date?: string } = $props();
   const surfaceElapsed = getContext<Readable<number> | undefined>(SURFACE_ELAPSED) ?? previewElapsed;
 </script>

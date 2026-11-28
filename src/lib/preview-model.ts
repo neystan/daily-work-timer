@@ -6,6 +6,7 @@
  * the explicit finish action pauses and credits the missing target duration.
  */
 import type { ManualRecordDraft, PreviewState, StudyRecord, Task, TaskDraft } from './types.ts';
+import { MAX_ELAPSED_SECONDS } from './elapsed-input.ts';
 
 const nonnegativeInteger = (value: number): number =>
   Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
@@ -53,8 +54,9 @@ function importedTask(value: unknown): Task {
 
 function importedRecord(value: unknown): StudyRecord {
   if (!isObject(value) || !isText(value.id) || !isText(value.taskId) || !isText(value.startedAt)
-    || !isFiniteNumber(value.durationSeconds) || value.durationSeconds < 0
-    || (value.source !== 'timer' && value.source !== 'manual' && value.source !== 'completion')) {
+    || !isFiniteNumber(value.durationSeconds) || (value.durationSeconds < 0 && value.source !== 'adjustment')
+    || (value.source === 'adjustment' && (value.durationSeconds === 0 || Math.abs(value.durationSeconds as number) > MAX_ELAPSED_SECONDS))
+    || (value.source !== 'timer' && value.source !== 'manual' && value.source !== 'completion' && value.source !== 'adjustment')) {
     throw new Error('导入记录格式无效，请检查任务、开始时间和时长。');
   }
   return {
@@ -94,7 +96,7 @@ export function mergePreviewState(local: PreviewState, incoming: unknown): { sta
   const tasks = local.tasks.map((task) => {
     const added = elapsedByLocalTask.get(task.id) ?? 0;
     if (!Number.isFinite(task.elapsedSeconds + added)) throw new Error('导入记录的累计时长过大。');
-    return added ? { ...task, elapsedSeconds: task.elapsedSeconds + added } : task;
+    return added ? { ...task, elapsedSeconds: Math.max(0, task.elapsedSeconds + added) } : task;
   });
   return {
     state: { ...local, tasks: [...tasks, ...newTasks], records: [...local.records, ...newRecords] },
@@ -232,6 +234,20 @@ export function finishTask(state: PreviewState, id: string, now = new Date().toI
   };
 }
 
+/** 用瞬时正负修正记录设置预览累计，保留原计时记录及运行、完成状态。 */
+export function setTaskElapsed(state: PreviewState, id: string, seconds: number, now = new Date().toISOString()): PreviewState {
+  if (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > MAX_ELAPSED_SECONDS) throw new Error('请输入有效的已投入时长。');
+  const task = state.tasks.find((item) => item.id === id);
+  if (!task || task.availability !== 'active') throw new Error('当前任务不在有效期内，无法调整时长。');
+  const delta = seconds - task.elapsedSeconds;
+  if (!delta) return state;
+  return {
+    ...state,
+    tasks: state.tasks.map((item) => item.id === id ? { ...item, elapsedSeconds: seconds } : item),
+    records: [...state.records, { id: newId('record'), taskId: id, startedAt: now, durationSeconds: delta, source: 'adjustment' }],
+  };
+}
+
 export function tick(state: PreviewState, seconds = 1): PreviewState {
   const elapsed = nonnegativeInteger(seconds);
   const activeRecord = state.records.find((record) =>
@@ -289,6 +305,7 @@ export function saveManualRecord(state: PreviewState, draft: ManualRecordDraft, 
   if (!state.tasks.some((task) => task.id === draft.taskId)) return { ...state };
   const before = id ? state.records.find((record) => record.id === id) : undefined;
   if (id && !before) return { ...state };
+  if (before?.source === 'adjustment') throw new Error('请通过任务的已投入时长继续修正，或删除这笔调整。');
   const record: StudyRecord = {
     id: before?.id ?? newId('record'),
     taskId: draft.taskId, startedAt: draft.startedAt,

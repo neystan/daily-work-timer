@@ -4,7 +4,7 @@
   import { CalendarDays, Pencil, Plus, Trash2, X } from '@lucide/svelte';
   import Button from './Button.svelte';
   import RunningDuration from './RunningDuration.svelte';
-  import { formatDuration } from '../lib/preview-model';
+  import { formatRecordDuration as formatDuration } from '../lib/record-duration';
   import { calendarDateLabel, dateTimeInput, inputInstant, zonedDateTime, resolveTimeZone, timeZoneLabel } from '../lib/time-zone';
   import type { ManualRecordDraft, StudyRecord, Task } from '../lib/types';
   import { businessError } from '../lib/native-business';
@@ -139,7 +139,7 @@
     </div>
   </div>
 
-  <p class="history-summary" aria-live="polite"><span>{recordCount} 段记录</span><span class="summary-separator" aria-hidden="true">·</span>实际投入 <strong>{#if filteredRows.some((row) => row.record.id === blockedRecordId)}<RunningDuration seconds={totalSeconds} date={selectedDate || undefined} />{:else}{formatDuration(totalSeconds)}{/if}</strong>{#if selectedDate || selectedTask}<button class="text-button clear-filter" type="button" onclick={clearFilters}>清除筛选</button>{/if}</p>
+  <p class="history-summary" aria-live="polite"><span>{recordCount} 段记录</span><span class="summary-separator" aria-hidden="true">·</span>总投入 <strong>{#if filteredRows.some((row) => row.record.id === blockedRecordId)}<RunningDuration seconds={totalSeconds} date={selectedDate || undefined} />{:else}{formatDuration(totalSeconds)}{/if}</strong>{#if selectedDate || selectedTask}<button class="text-button clear-filter" type="button" onclick={clearFilters}>清除筛选</button>{/if}</p>
 
   {#if !loaded}
     <p class="muted" role="status">正在读取历史记录…</p>
@@ -150,14 +150,14 @@
           <div class="group-heading"><h2>{mode === 'date' ? dateLabel(key) : mode === 'task' ? taskTitle(key) : '全部记录'}</h2><span>{#if entries.some((row) => row.record.id === blockedRecordId)}<RunningDuration seconds={entries.reduce((sum, row) => sum + row.displaySeconds, 0)} date={mode === 'date' ? key : selectedDate || undefined} />{:else}{formatDuration(entries.reduce((sum, row) => sum + row.displaySeconds, 0))}{/if}</span></div>
           <div class="table-scroll">
             <table class="data-table records-table">
-              <thead><tr><th scope="col">开始时间</th><th scope="col">任务</th><th scope="col" class="duration-column">实际用时</th><th scope="col" class="actions-column"><span class="visually-hidden">操作</span></th></tr></thead>
+              <thead><tr><th scope="col">开始时间</th><th scope="col">任务</th><th scope="col" class="duration-column">投入时长</th><th scope="col" class="actions-column"><span class="visually-hidden">操作</span></th></tr></thead>
               <tbody>{#each entries as row (row.record.id)}
                 {@const record = row.record}
                 <tr>
                   <td class="timestamp"><time datetime={row.displayStartedAt}>{mode === 'date' ? zonedDateTime(row.displayStartedAt, timeZone).slice(11, 16) : `${zonedDateTime(row.displayStartedAt, timeZone).slice(5, 10)} ${zonedDateTime(row.displayStartedAt, timeZone).slice(11, 16)}`}</time></td>
-                  <td><span class="record-task">{taskTitle(record.taskId)}</span><span class="record-source">{record.source === 'completion' ? '完成补时' : record.source === 'manual' ? '手动补记' : '计时记录'}</span></td>
+                  <td><span class="record-task">{taskTitle(record.taskId)}</span><span class="record-source">{record.source === 'adjustment' ? '时长修正' : record.source === 'completion' ? '完成补时' : record.source === 'manual' ? '手动补记' : '计时记录'}</span></td>
                   <td class="duration-column"><span class="record-duration">{#if record.id === blockedRecordId}<RunningDuration seconds={row.displaySeconds} date={row.groupDate} />{:else}{formatDuration(row.displaySeconds)}{/if}</span></td>
-                  <td class="actions-column"><div class="row-actions"><Button variant="ghost" size="icon" aria-label={`编辑${taskTitle(record.taskId)}的记录`} disabled={record.id === blockedRecordId} title={record.id === blockedRecordId ? '请先暂停，再编辑当前记录' : '编辑记录'} onclick={() => openEditor(record)}><Pencil size={16} strokeWidth={1.7} /></Button><Button variant="ghost" size="icon" aria-label={`删除${taskTitle(record.taskId)}的记录`} disabled={record.id === blockedRecordId} title={record.id === blockedRecordId ? '请先暂停，再删除当前记录' : '删除记录'} onclick={() => ondelete(record.id)}><Trash2 size={16} strokeWidth={1.7} /></Button></div></td>
+                  <td class="actions-column"><div class="row-actions">{#if record.source !== 'adjustment'}<Button variant="ghost" size="icon" aria-label={`编辑${taskTitle(record.taskId)}的记录`} disabled={record.id === blockedRecordId} title={record.id === blockedRecordId ? '请先暂停，再编辑当前记录' : '编辑记录'} onclick={() => openEditor(record)}><Pencil size={16} strokeWidth={1.7} /></Button>{/if}<Button variant="ghost" size="icon" aria-label={`删除${taskTitle(record.taskId)}的记录`} disabled={record.id === blockedRecordId} title={record.id === blockedRecordId ? '请先暂停，再删除当前记录' : '删除记录'} onclick={() => ondelete(record.id)}><Trash2 size={16} strokeWidth={1.7} /></Button></div></td>
                 </tr>
               {/each}</tbody>
             </table>

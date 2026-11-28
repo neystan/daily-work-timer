@@ -100,7 +100,7 @@ test('没有等待请求时的通信故障仍是永久失败，正常清理关�
 });
 
 test('报告中任意断言、运行时、清理、写盘错误或少跑用例均返回失败', () => {
-  const report = { checks: Array.from({ length: 11 }, () => ({ passed: true })), browserErrors: [], cleanupErrors: [] };
+  const report = { checks: Array.from({ length: 12 }, () => ({ passed: true })), browserErrors: [], cleanupErrors: [] };
   assert.equal(reportExitCode(report), 0);
   for (const patch of [{ fatal: 'failed' }, { reportError: 'disk' }, { transportError: 'socket error' }, { browserErrors: ['exception'] }, { cleanupErrors: ['locked profile'] },
     { checks: report.checks.slice(1) }, { checks: [...report.checks.slice(1), { passed: false }] }]) {

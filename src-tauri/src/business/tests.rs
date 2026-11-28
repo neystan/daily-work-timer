@@ -117,6 +117,301 @@ fn finish(b: &mut Backend, id: &str) -> Snapshot {
     b.command(Action::Finish { id: id.into() }, true).unwrap()
 }
 
+// 通过事务入口设置已投入，测试覆盖真实刷盘及快照行为。
+fn set_elapsed(b: &mut Backend, id: &str, seconds: f64) -> Snapshot {
+    b.command(
+        Action::SetElapsed {
+            id: id.into(),
+            seconds,
+        },
+        true,
+    )
+    .unwrap()
+}
+
+// 修改已投入只产生净额修正，计时不中断，完成标记和原始片段保持不变。
+#[test]
+fn elapsed_correction_preserves_running_record_and_completion() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("elapsed-running.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-26T12:00:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let id = add(&mut b, "调整时长", Cycle::Daily);
+    b.command(Action::Complete { id: id.clone() }, true)
+        .unwrap();
+    let active = toggle(&mut b, &id).state.active_record_id.unwrap();
+    b.advance(12_375);
+    let increased = set_elapsed(&mut b, &id, 120.0);
+    assert!(increased.state.is_running);
+    assert!(increased.state.tasks[0].completed);
+    assert_eq!(
+        increased.state.active_record_id.as_deref(),
+        Some(active.as_str())
+    );
+    assert_eq!(increased.state.tasks[0].elapsed_seconds, 120.0);
+    assert_eq!(increased.today_seconds, 120.0);
+    assert_eq!(
+        increased
+            .state
+            .records
+            .iter()
+            .find(|r| r.id == active)
+            .unwrap()
+            .duration_seconds,
+        12.375
+    );
+    b.advance(5_000);
+    let decreased = set_elapsed(&mut b, &id, 3.0);
+    assert!(decreased.state.is_running);
+    assert_eq!(decreased.state.tasks[0].elapsed_seconds, 3.0);
+    assert_eq!(
+        decreased
+            .state
+            .records
+            .iter()
+            .find(|r| r.id == active)
+            .unwrap()
+            .duration_seconds,
+        17.375
+    );
+    assert_eq!(
+        decreased
+            .state
+            .records
+            .iter()
+            .find(|r| r.source == "adjustment" && r.duration_seconds < 0.0)
+            .unwrap()
+            .duration_seconds,
+        -122.0
+    );
+    let no_op = set_elapsed(&mut b, &id, 3.0);
+    assert_eq!(no_op.state.records.len(), decreased.state.records.len());
+    b.advance(2_000);
+    assert_eq!(
+        b.snapshot(true).unwrap().state.tasks[0].elapsed_seconds,
+        5.0
+    );
+    toggle(&mut b, &id);
+    let paused = set_elapsed(&mut b, &id, 0.0);
+    assert!(!paused.state.is_running);
+    assert_eq!(paused.state.tasks[0].elapsed_seconds, 0.0);
+    assert!(paused.state.tasks[0].completed);
+}
+
+// 修正归属于所选时区的当前日期和当前周期，不伪造过去的计时区间。
+#[test]
+fn elapsed_correction_uses_current_period_and_keeps_signed_day_totals() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("elapsed-period.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-26T12:00:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let id = add(&mut b, "跨日调整", Cycle::Total);
+    toggle(&mut b, &id);
+    b.advance(60_000);
+    toggle(&mut b, &id);
+    b.set_test_time(utc("2026-11-27T01:00:00Z"));
+    let corrected = set_elapsed(&mut b, &id, 10.0);
+    assert_eq!(corrected.state.tasks[0].elapsed_seconds, 10.0);
+    assert_eq!(corrected.today_seconds, -50.0);
+    let correction = corrected
+        .state
+        .records
+        .iter()
+        .find(|r| r.source == "adjustment")
+        .unwrap();
+    assert_eq!(correction.allocations.len(), 1);
+    assert_eq!(correction.allocations[0].date, "2026-11-27");
+    assert_eq!(correction.allocations[0].duration_seconds, -50.0);
+    zone(&mut b, "America/Los_Angeles").unwrap();
+    assert_eq!(
+        b.snapshot(true)
+            .unwrap()
+            .state
+            .records
+            .iter()
+            .find(|r| r.source == "adjustment")
+            .unwrap()
+            .allocations[0]
+            .date,
+        "2026-11-26"
+    );
+    let daily = add(&mut b, "每日", Cycle::Daily);
+    set_elapsed(&mut b, &daily, 120.0);
+    b.set_test_time(utc("2026-11-28T12:00:00Z"));
+    let next = set_elapsed(&mut b, &daily, 5.0);
+    assert_eq!(
+        next.state
+            .tasks
+            .iter()
+            .find(|t| t.id == daily)
+            .unwrap()
+            .elapsed_seconds,
+        5.0
+    );
+}
+
+// 非法输入和数据库故障必须整体回滚，不能吞掉尚未保存的计时。
+#[test]
+fn elapsed_correction_validation_and_write_failure_are_atomic() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("elapsed-rollback.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-26T12:00:00Z"));
+    let id = add(&mut b, "调整校验", Cycle::Daily);
+    toggle(&mut b, &id);
+    b.advance(10_000);
+    for seconds in [-1.0, 0.5, f64::NAN, f64::INFINITY, MAX_MINUTES * 60.0 + 1.0] {
+        assert!(b
+            .command(
+                Action::SetElapsed {
+                    id: id.clone(),
+                    seconds
+                },
+                true
+            )
+            .is_err());
+    }
+    b.conn.execute_batch("CREATE TEMP TRIGGER fail_adjustment BEFORE INSERT ON elapsed_adjustments BEGIN SELECT RAISE(ABORT,'injected adjustment failure'); END;").unwrap();
+    assert!(b
+        .command(
+            Action::SetElapsed {
+                id: id.clone(),
+                seconds: 120.0
+            },
+            true
+        )
+        .is_err());
+    assert!(b.snapshot(true).unwrap().state.is_running);
+    b.conn
+        .execute_batch("DROP TRIGGER fail_adjustment;")
+        .unwrap();
+    let corrected = set_elapsed(&mut b, &id, 120.0);
+    assert_eq!(
+        corrected
+            .state
+            .records
+            .iter()
+            .find(|r| r.source == "timer")
+            .unwrap()
+            .duration_seconds,
+        10.0
+    );
+    assert_eq!(corrected.state.tasks[0].elapsed_seconds, 120.0);
+}
+
+// 修正只允许通过任务总额重新设置或删除；删掉正向记录时历史保留负净额。
+#[test]
+fn elapsed_correction_is_read_only_and_can_be_deleted() {
+    let temp = Temp::new();
+    let mut b = Backend::open(&temp.file("elapsed-delete.sqlite3")).unwrap();
+    b.set_test_time(utc("2026-11-26T12:00:00Z"));
+    zone(&mut b, "UTC").unwrap();
+    let id = add(&mut b, "修正记录", Cycle::Total);
+    toggle(&mut b, &id);
+    b.advance(60_000);
+    let stopped = toggle(&mut b, &id);
+    let timer = stopped.state.records[0].id.clone();
+    let corrected = set_elapsed(&mut b, &id, 10.0);
+    let correction = corrected
+        .state
+        .records
+        .iter()
+        .find(|r| r.source == "adjustment")
+        .unwrap()
+        .id
+        .clone();
+    assert!(b
+        .command(
+            Action::SaveRecord {
+                id: Some(correction.clone()),
+                draft: ManualRecordDraft {
+                    task_id: id.clone(),
+                    started_at: "2026-11-26T12:00:00Z".into(),
+                    duration_minutes: 1.0
+                }
+            },
+            true
+        )
+        .is_err());
+    let removed = b.command(Action::RemoveRecord { id: timer }, true).unwrap();
+    assert_eq!(removed.state.tasks[0].elapsed_seconds, 0.0);
+    assert_eq!(removed.today_seconds, -50.0);
+    let repaired = set_elapsed(&mut b, &id, 5.0);
+    assert_eq!(repaired.today_seconds, 5.0);
+    b.command(Action::RemoveRecord { id: correction }, true)
+        .unwrap();
+    assert_eq!(b.snapshot(true).unwrap().today_seconds, 55.0);
+}
+
+// v3 导出导入保留带符号修正、原始片段与源文件；异常混用记录应被拒绝。
+#[test]
+fn elapsed_correction_export_import_and_validation() {
+    let temp = Temp::new();
+    let path = temp.file("elapsed-source.sqlite3");
+    let mut source = Backend::open(&path).unwrap();
+    source.set_test_time(utc("2026-11-26T12:00:00Z"));
+    zone(&mut source, "UTC").unwrap();
+    let id = add(&mut source, "导出修正", Cycle::Total);
+    set_elapsed(&mut source, &id, 100.0);
+    let corrected = set_elapsed(&mut source, &id, 30.0);
+    let correction = corrected
+        .state
+        .records
+        .iter()
+        .find(|r| r.duration_seconds < 0.0)
+        .unwrap()
+        .id
+        .clone();
+    let export = temp.file("elapsed-export.sqlite3");
+    source.export_to(&export).unwrap();
+    let original = fs::read(&export).unwrap();
+    let mut receiver = Backend::open(&temp.file("elapsed-receiver.sqlite3")).unwrap();
+    assert_eq!(receiver.import_from(&export).unwrap().records, 2);
+    receiver.set_test_time(utc("2026-11-26T12:00:00Z"));
+    assert_eq!(
+        receiver.snapshot(true).unwrap().state.tasks[0].elapsed_seconds,
+        30.0
+    );
+    assert_eq!(fs::read(&export).unwrap(), original);
+    source
+        .conn
+        .execute(
+            "INSERT INTO completion_credits(record_id,amount_ms) VALUES(?1,1000)",
+            [&correction],
+        )
+        .unwrap();
+    assert!(validate(&source.conn).is_err());
+}
+
+// v2 原文件与只读备份均可使用；升级只增加修正表，不改变已有补时。
+#[test]
+fn version_two_import_and_migration_preserve_credits() {
+    let temp = Temp::new();
+    let path = temp.file("version-two.sqlite3");
+    let mut b = Backend::open(&path).unwrap();
+    b.set_test_time(utc("2026-11-26T12:00:00Z"));
+    let id = add(&mut b, "v2 补时", Cycle::Total);
+    finish(&mut b, &id);
+    b.conn
+        .execute_batch("DROP TABLE elapsed_adjustments; PRAGMA user_version=2;")
+        .unwrap();
+    drop(b);
+    let original = fs::read(&path).unwrap();
+    let mut receiver = Backend::open(&temp.file("v2-receiver.sqlite3")).unwrap();
+    assert_eq!(receiver.import_from(&path).unwrap().records, 1);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let mut upgraded = Backend::open(&path).unwrap();
+    upgraded.set_test_time(utc("2026-11-26T12:00:00Z"));
+    let corrected = set_elapsed(&mut upgraded, &id, 120.0);
+    assert!(corrected.state.tasks[0].completed);
+    assert_eq!(corrected.state.tasks[0].elapsed_seconds, 120.0);
+    assert!(corrected
+        .state
+        .records
+        .iter()
+        .any(|r| r.source == "completion" && r.duration_seconds == 3600.0));
+    validate(&upgraded.conn).unwrap();
+}
+
 // 完成按整个周期补足，重复完成不重复入账，恢复后继续累计超时。
 #[test]
 fn finish_credits_only_the_period_shortfall_and_can_resume() {
@@ -301,7 +596,9 @@ fn version_one_import_is_read_only_and_open_migrates_existing_data() {
     b.advance(10_000);
     b.shutdown().unwrap();
     b.conn
-        .execute_batch("DROP TABLE completion_credits; PRAGMA user_version=1;")
+        .execute_batch(
+            "DROP TABLE elapsed_adjustments; DROP TABLE completion_credits; PRAGMA user_version=1;",
+        )
         .unwrap();
     drop(b);
     let bytes = fs::read(&path).unwrap();
@@ -324,7 +621,7 @@ fn version_one_import_is_read_only_and_open_migrates_existing_data() {
             .conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        2
+        3
     );
     validate(&upgraded.conn).unwrap();
 }
@@ -1053,7 +1350,7 @@ fn time_zone_preferences_default_for_old_files_and_persist_in_current_format() {
         b.conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        2
+        3
     );
 }
 

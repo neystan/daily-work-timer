@@ -117,6 +117,10 @@ pub enum Action {
     Finish {
         id: String,
     },
+    SetElapsed {
+        id: String,
+        seconds: f64,
+    },
     SaveTask {
         draft: TaskDraft,
         id: Option<String>,
@@ -356,6 +360,7 @@ impl Backend {
                 | Action::SaveRecord { .. }
                 | Action::RemoveRecord { .. }
                 | Action::Finish { .. }
+                | Action::SetElapsed { .. }
         );
         apply_action(&tx, &mut session, &mut preferences, action, now)?;
         if changes_totals {
@@ -583,7 +588,8 @@ fn project(
             note: row.draft.note,
             cycle: row.draft.cycle,
             target_minutes: target,
-            elapsed_seconds: elapsed as f64 / 1000.0,
+            // 删除正向记录可能使净额为负；倒计时从零开始，历史仍保留真实修正净额。
+            elapsed_seconds: elapsed.max(0) as f64 / 1000.0,
             completed,
             availability: availability(row.from, row.until, now.utc).into(),
             custom_minutes: row.draft.custom_minutes,
@@ -911,6 +917,46 @@ fn apply_action(
             session.saved.selected = id;
             conn.execute("INSERT INTO completions(schedule_id,period_start,completed) VALUES(?1,?2,1) ON CONFLICT(schedule_id,period_start) DO UPDATE SET completed=1", params![schedule.id, start])?;
         }
+        Action::SetElapsed { id, seconds } => {
+            let row = task_row(conn, &id)?;
+            if availability(row.from, row.until, now.utc) != "active" {
+                return Err(invalid("任务不在有效期内，不能调整已投入时长。"));
+            }
+            if !seconds.is_finite()
+                || seconds < 0.0
+                || seconds.fract() != 0.0
+                || seconds > MAX_MINUTES * 60.0
+            {
+                return Err(invalid("已投入时长须为支持范围内的非负整数秒。"));
+            }
+            let schedule = schedule(conn, &row.schedule)?;
+            let (start, end) = period(&schedule, now.utc, &zone)?;
+            let elapsed = overlap_sum(
+                conn,
+                Some(&id),
+                start,
+                end.min(row.until.unwrap_or(MAX_TIME)),
+            )?;
+            let desired = (seconds * 1000.0).round() as i64;
+            let difference = desired
+                .checked_sub(elapsed)
+                .ok_or_else(|| invalid("时长修正超出支持范围。"))?;
+            if (difference as f64).abs() > MAX_MINUTES * 60_000.0 {
+                return Err(invalid("单次时长修正超出支持范围。"));
+            }
+            if difference != 0 {
+                let record = uuid::Uuid::new_v4().to_string();
+                // 修正只在当前时刻记净额，保留原始学习片段、完成标记和运行状态。
+                conn.execute(
+                    "INSERT INTO records(id,task_id,started_ms,source) VALUES(?1,?2,?3,'manual')",
+                    params![record, id, now.utc],
+                )?;
+                conn.execute(
+                    "INSERT INTO elapsed_adjustments(record_id,amount_ms) VALUES(?1,?2)",
+                    params![record, difference],
+                )?;
+            }
+        }
         Action::SaveTask { mut draft, id } => {
             let (from, until) = validate_draft(&mut draft, &zone)?;
             if let Some(id) = id {
@@ -995,6 +1041,18 @@ fn apply_action(
             }
         }
         Action::SaveRecord { draft, id } => {
+            if let Some(id) = &id {
+                let adjustment: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM elapsed_adjustments WHERE record_id=?1)",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                if adjustment {
+                    return Err(invalid(
+                        "时长修正请通过任务的已投入时间重新调整，或删除此修正。",
+                    ));
+                }
+            }
             task_row(conn, &draft.task_id)?;
             let start = parse_timestamp(&draft.started_at, false, &zone)?;
             if !draft.duration_minutes.is_finite() || draft.duration_minutes <= 0.0 {

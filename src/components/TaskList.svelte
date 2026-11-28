@@ -204,7 +204,8 @@
   .sidebar-more :global(.task-menu-trigger) { width: 36px; min-width: 36px; height: 36px; }
   .sidebar-drag { grid-column: 1; grid-row: 2; width: 24px; min-width: 24px; height: 32px; padding: 0; cursor: grab; touch-action: none; }
   .sidebar-drag:active { cursor: grabbing; }
-  .sidebar-time { grid-column: 2 / 4; grid-row: 2; min-width: 0; align-self: center; pointer-events: none; }
+  .sidebar-time { position: relative; z-index: 1; grid-column: 2 / 4; grid-row: 2; min-width: 0; align-self: center; pointer-events: none; }
+  .sidebar-time :global(.elapsed-editor) { pointer-events: auto; }
   .sidebar-time :global(.task-time-text) { overflow: hidden; text-overflow: ellipsis; }
   .sidebar-play { grid-column: 4; grid-row: 2; width: 36px; min-width: 36px; height: 32px; padding: 0; color: var(--accent); }
 </style>

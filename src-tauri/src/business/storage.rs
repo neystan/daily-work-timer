@@ -4,16 +4,20 @@ use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 
 const APPLICATION_ID: i64 = 0x44575431;
-const FORMAT_VERSION: i64 = 2;
+const FORMAT_VERSION: i64 = 3;
 
 const CREDIT_SCHEMA: &str = "CREATE TABLE completion_credits(record_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE, amount_ms INTEGER NOT NULL CHECK(typeof(amount_ms)='integer' AND amount_ms>0));";
+const ADJUSTMENT_SCHEMA: &str = "CREATE TABLE elapsed_adjustments(record_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE, amount_ms INTEGER NOT NULL CHECK(typeof(amount_ms)='integer' AND amount_ms!=0));";
 
-// 已验证的旧数据文件只增加补时额度表，升级在一个事务内完成。
+// 已验证的旧文件在同一事务中补齐额度与修正表，保留原始计时片段。
 pub(super) fn migrate(conn: &mut Connection) -> BResult<bool> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version == 1 {
+    if version < FORMAT_VERSION {
         let tx = conn.transaction()?;
-        tx.execute_batch(CREDIT_SCHEMA)?;
+        if version == 1 {
+            tx.execute_batch(CREDIT_SCHEMA)?;
+        }
+        tx.execute_batch(ADJUSTMENT_SCHEMA)?;
         tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
         tx.commit()?;
         return Ok(true);
@@ -24,6 +28,11 @@ pub(super) fn migrate(conn: &mut Connection) -> BResult<bool> {
 // 只读导入旧备份时，不要求存在新版补时表，也不修改源文件。
 fn has_credit_schema(conn: &Connection) -> BResult<bool> {
     Ok(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? >= 2)
+}
+
+// 旧备份保持只读，只有 v3 文件才查询修正表。
+fn has_adjustment_schema(conn: &Connection) -> BResult<bool> {
+    Ok(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? >= 3)
 }
 
 pub(super) struct TaskRow {
@@ -62,6 +71,7 @@ pub(super) fn initialize(conn: &mut Connection) -> BResult<()> {
         CREATE INDEX segments_time ON segments(start_ms,end_ms);
     ")?;
     tx.execute_batch(CREDIT_SCHEMA)?;
+    tx.execute_batch(ADJUSTMENT_SCHEMA)?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
     tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
     write_meta(&tx, "session", &PersistedSession::default())?;
@@ -201,13 +211,27 @@ pub(super) fn overlap_sum(
         };
         sum += credit;
     }
-    if !sum.is_finite() || sum > i64::MAX as f64 {
+    if has_adjustment_schema(conn)? {
+        let adjustment: f64 = if let Some(task) = task {
+            conn.query_row("SELECT COALESCE(SUM(CAST(a.amount_ms AS REAL)),0) FROM elapsed_adjustments a JOIN records r ON r.id=a.record_id WHERE r.task_id=?1 AND r.started_ms>=?2 AND r.started_ms<?3", params![task, from, until], |r| r.get(0))?
+        } else {
+            conn.query_row("SELECT COALESCE(SUM(CAST(a.amount_ms AS REAL)),0) FROM elapsed_adjustments a JOIN records r ON r.id=a.record_id WHERE r.started_ms>=?1 AND r.started_ms<?2", params![from, until], |r| r.get(0))?
+        };
+        sum += adjustment;
+    }
+    if !sum.is_finite() || sum > i64::MAX as f64 || sum < i64::MIN as f64 {
         return Err(invalid("累计时长超出支持范围。"));
     }
     Ok(sum.round() as i64)
 }
 pub(super) fn record_views(conn: &Connection, only: Option<&str>) -> BResult<Vec<StudyRecord>> {
-    let (credit_join, record_source, duration) = if has_credit_schema(conn)? {
+    let (credit_join, record_source, duration) = if has_adjustment_schema(conn)? {
+        (
+            "LEFT JOIN completion_credits c ON c.record_id=r.id LEFT JOIN elapsed_adjustments a ON a.record_id=r.id",
+            "CASE WHEN a.record_id IS NOT NULL THEN 'adjustment' WHEN c.record_id IS NOT NULL THEN 'completion' ELSE r.source END",
+            "COALESCE(a.amount_ms,c.amount_ms,SUM(CAST(s.end_ms-s.start_ms AS REAL)),0)",
+        )
+    } else if has_credit_schema(conn)? {
         (
             "LEFT JOIN completion_credits c ON c.record_id=r.id",
             "CASE WHEN c.record_id IS NOT NULL THEN 'completion' ELSE r.source END",
@@ -264,7 +288,7 @@ pub(super) fn attach_allocations(
 ) -> BResult<()> {
     use std::collections::BTreeMap;
     for record in records {
-        if record.source == "completion" {
+        if record.source == "completion" || record.source == "adjustment" {
             let at = parse_timestamp(&record.started_at, false, zone)?;
             record.allocations = vec![DayAllocation {
                 date: zone.at(at)?.format("%Y-%m-%d").to_string(),
@@ -354,7 +378,7 @@ pub(super) fn validate(conn: &Connection) -> BResult<()> {
     if app != APPLICATION_ID {
         return Err(invalid("此文件不是时迹的数据文件。"));
     }
-    if version != 1 && version != FORMAT_VERSION {
+    if !(1..=FORMAT_VERSION).contains(&version) {
         return Err(invalid("数据文件版本不受支持，请使用兼容版本。"));
     }
     let integrity: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
@@ -416,6 +440,12 @@ pub(super) fn validate(conn: &Connection) -> BResult<()> {
         let bad_credits: i64 = conn.query_row("SELECT COUNT(*) FROM completion_credits c JOIN records r ON r.id=c.record_id WHERE typeof(c.amount_ms)!='integer' OR c.amount_ms<=0 OR c.amount_ms>?1 OR r.source!='manual' OR EXISTS(SELECT 1 FROM segments s WHERE s.record_id=c.record_id)", [MAX_MINUTES * 60_000.0], |r| r.get(0))?;
         if bad_credits != 0 {
             return Err(invalid("完成补时数据无效。"));
+        }
+    }
+    if version >= 3 {
+        let bad_adjustments: i64 = conn.query_row("SELECT COUNT(*) FROM elapsed_adjustments a JOIN records r ON r.id=a.record_id WHERE typeof(a.amount_ms)!='integer' OR a.amount_ms=0 OR ABS(CAST(a.amount_ms AS REAL))>?1 OR r.source!='manual' OR EXISTS(SELECT 1 FROM segments s WHERE s.record_id=a.record_id) OR EXISTS(SELECT 1 FROM completion_credits c WHERE c.record_id=a.record_id)", [MAX_MINUTES * 60_000.0], |r| r.get(0))?;
+        if bad_adjustments != 0 {
+            return Err(invalid("时长修正数据无效。"));
         }
     }
     // Required tables must be present even when no rows exist.
@@ -507,7 +537,7 @@ pub(super) fn import_data(dest: &Connection, source: &Connection) -> BResult<Imp
                 record.id,
                 record.task_id,
                 parse_timestamp(&record.started_at, false, &AppTimeZone::System)?,
-                if record.source == "completion" {
+                if record.source == "completion" || record.source == "adjustment" {
                     "manual"
                 } else {
                     &record.source
@@ -522,6 +552,17 @@ pub(super) fn import_data(dest: &Connection, source: &Connection) -> BResult<Imp
             )?;
             dest.execute(
                 "INSERT INTO completion_credits(record_id,amount_ms) VALUES(?1,?2)",
+                params![record.id, amount],
+            )?;
+        }
+        if record.source == "adjustment" {
+            let amount: i64 = source.query_row(
+                "SELECT amount_ms FROM elapsed_adjustments WHERE record_id=?1",
+                [&record.id],
+                |r| r.get(0),
+            )?;
+            dest.execute(
+                "INSERT INTO elapsed_adjustments(record_id,amount_ms) VALUES(?1,?2)",
                 params![record.id, amount],
             )?;
         }

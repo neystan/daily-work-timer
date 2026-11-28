@@ -6,6 +6,7 @@
   import { taskElapsedSeconds } from '../lib/preview-display';
   import { formatClock } from '../lib/preview-model';
   import type { Task } from '../lib/types';
+  import ElapsedEditor from './ElapsedEditor.svelte';
 
   let { task }: { task: Task } = $props();
   const surfaceElapsed = getContext<Readable<number> | undefined>(SURFACE_ELAPSED) ?? previewElapsed;
@@ -20,10 +21,10 @@
 </script>
 
 <span class="task-time-text" class:task-overtime={elapsedSeconds > task.targetMinutes * 60} aria-label={`已用 ${formatClock(elapsedSeconds)}，目标 ${formatClock(task.targetMinutes * 60)}`}>
-  {formatClock(elapsedSeconds)} / {formatClock(task.targetMinutes * 60)}
+  <ElapsedEditor taskId={task.id} seconds={elapsedSeconds} disabled={task.availability !== 'active'} /><span>/ {formatClock(task.targetMinutes * 60)}</span>
 </span>
 
 <style>
-  .task-time-text { display: block; color: var(--ink-secondary); font: 14px/1.5 var(--font-clock); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .task-time-text { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 4px; color: var(--ink-secondary); font: 14px/20px var(--font-clock); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .task-overtime { color: var(--warning); }
 </style>

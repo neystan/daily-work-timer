@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-// 保留已有十一项实际前端检查，所有操作都由独立浏览器运行器提供。
+// 保留现有实际前端检查并覆盖时长修正，所有操作都由独立浏览器运行器提供。
 export async function runBrowserScenarios({ baseUrl, command, createPage, waitDOM, state, evaluate, evaluateModule, expandSidebar, screenshot, viewport, check, click, fill, waitUntil, navigate, key }) {
   const main = await createPage(baseUrl);
   await waitDOM(main, '!!document.querySelector(".focus-timer-toggle")', '主计时器加载');
@@ -345,6 +345,43 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     }
     assert.deepEqual((await state(main)).tasks.find((task) => task.id === rustId), original);
     return geometry;
+  });
+
+  await check('点击已投入内联修正，校验取消和运行中保存不打断计时', async () => {
+    await navigate(main, '计时');
+    const original = await state(main);
+    const task = original.tasks.find((item) => item.id === rustId);
+    await click(main, '.focus-timer-progress .elapsed-value');
+    await fill(main, '.focus-timer-progress .elapsed-input', '01:99:00');
+    await key(main, 'Enter');
+    await waitDOM(main, 'document.querySelector(".focus-timer-progress .elapsed-input")?.getAttribute("aria-invalid")==="true"', '无效时分秒提示');
+    assert.deepEqual((await state(main)).tasks, original.tasks);
+    await key(main, 'Escape');
+    assert.equal(await evaluate(main, '!!document.querySelector(".elapsed-input")'), false);
+    await click(main, '.focus-timer-toggle');
+    const running = await state(main);
+    await click(main, '.focus-timer-progress .elapsed-value');
+    await fill(main, '.focus-timer-progress .elapsed-input', '00:10:00');
+    await key(main, 'Enter');
+    await waitDOM(main, '!document.querySelector(".elapsed-input")', '保存已投入');
+    const changed = await state(main);
+    assert.equal(changed.isRunning, true);
+    assert.equal(changed.activeRecordId, running.activeRecordId);
+    assert.equal(changed.tasks.find((item) => item.id === rustId).completed, task.completed);
+    assert.ok(Math.abs(changed.tasks.find((item) => item.id === rustId).elapsedSeconds - 600) <= 2);
+    assert.equal(changed.records.at(-1).source, 'adjustment');
+    await click(main, '.focus-timer-toggle');
+    await expandSidebar(main);
+    const rowSelector = `.sidebar-row[data-task-id="${rustId}"]`;
+    const baseline = await evaluate(main, `(() => {const row=document.querySelector(${JSON.stringify(rowSelector)});return ['.elapsed-value','.task-time-text>span'].map(selector=>row.querySelector(selector).getBoundingClientRect().toJSON());})()`);
+    assert.ok(Math.abs(baseline[0].top - baseline[1].top) < 1, '已投入与目标数字同一行、同一基线');
+    await click(main, `${rowSelector} .elapsed-value`);
+    await fill(main, `${rowSelector} .elapsed-input`, '00:00:00');
+    await key(main, 'Enter');
+    assert.equal((await state(main)).tasks.find((item) => item.id === rustId).elapsedSeconds, 0);
+    await screenshot(main, 'elapsed-editor-result-dark-1180x850');
+    await evaluateModule(main, '/src/lib/preview-store.ts', `await module.preview.setElapsed(${JSON.stringify(rustId)},${task.elapsedSeconds});`);
+    return { keptRunning: true, correctionSource: 'adjustment', baseline };
   });
 
   await check('菜单删除接线与删除全部任务后的空态', async () => {
