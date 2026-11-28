@@ -144,16 +144,16 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
 
   await check('主区切换外观并保留，设置全宽同行且仅设置可改声音', async () => {
     await navigate(main, '计时');
-    await waitDOM(main, '!!document.querySelector(".focus-footer .theme-options")', '主区外观控件');
+    await waitDOM(main, '!!document.querySelector(".daily-header-actions .theme-toggle")', '右上角外观控件');
     assert.equal(await evaluate(main, '!!document.querySelector(".work-sound")'), false);
     const beforeAppearance = await state(main);
     const preferencesBefore = await evaluateModule(main, '/src/lib/preview-store.ts', 'return module.preview.snapshot().preferences;');
-    await click(main, '.theme-options button:nth-child(2)');
+    await click(main, '.theme-toggle');
     assert.equal(await evaluate(main, 'document.documentElement.dataset.theme'), 'dark');
     await screenshot(main, 'main-theme-dark-1180x850');
-    await click(main, '.theme-options button:nth-child(1)');
+    await click(main, '.theme-toggle');
     assert.equal(await evaluate(main, 'document.documentElement.dataset.theme'), 'light');
-    await click(main, '.theme-options button:nth-child(2)');
+    await click(main, '.theme-toggle');
     assert.deepEqual(await state(main), beforeAppearance, '主区切换主题不改变任务或记录');
     assert.deepEqual(await evaluateModule(main, '/src/lib/preview-store.ts', 'return module.preview.snapshot().preferences;'), preferencesBefore, '外观切换不改声音或业务设置');
     assert.equal(await evaluate(main, 'localStorage.getItem("daily-work-timer.ui.theme.v1")'), 'dark');
@@ -199,6 +199,49 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     await evaluateModule(main, '/src/lib/appearance.ts', 'module.appearance.setTheme("dark");');
     await navigate(main, '计时');
     return { themeAfterReload: 'dark', savedKey: 'daily-work-timer.ui.theme.v1', settingsFullWidth: true, timeZoneSingleRow: true, layout, narrowZone };
+  });
+
+  await check('沉浸放大保持同一时钟与计时状态，入口顺序和时间位置正确', async () => {
+    await navigate(main, '计时');
+    await viewport(main, 1180, 850);
+    const before = await state(main);
+    const chrome = await evaluate(main, `(() => {const buttons=[...document.querySelectorAll('.daily-header-actions>button')];const date=document.querySelector('.footer-date').getBoundingClientRect();return {order:buttons.map(button=>['theme-toggle','widget-toggle','immersive-toggle'].find(name=>button.classList.contains(name))),themeCount:document.querySelectorAll('.theme-toggle').length,oldDate:!!document.querySelector('.header-date'),date:date.toJSON()};})()`);
+    assert.deepEqual(chrome.order, ['theme-toggle', 'widget-toggle', 'immersive-toggle']);
+    assert.equal(chrome.themeCount, 1);
+    assert.equal(chrome.oldDate, false);
+    assert.ok(chrome.date.bottom > 800 && chrome.date.right > 1100);
+    await evaluate(main, 'window.__immersiveClock=document.querySelector(".flip-clock")');
+    const normal = await evaluate(main, 'document.querySelector(".focus-timer-face").getBoundingClientRect().toJSON()');
+    await click(main, '.immersive-toggle');
+    await waitDOM(main, 'document.querySelector(".daily-shell").classList.contains("immersive") && document.querySelector(".focus-timer-face").getAnimations().every(animation=>animation.playState!=="running")', '沉浸过渡完成');
+    const expanded = await evaluate(main, `(() => {const face=document.querySelector('.focus-timer-face').getBoundingClientRect();return {face:face.toJSON(),sameClock:window.__immersiveClock===document.querySelector('.flip-clock'),chrome:['.daily-nav','.task-sidebar','.focus-footer','.daily-brand','.theme-toggle','.widget-toggle'].map(selector=>getComputedStyle(document.querySelector(selector)).visibility),label:document.querySelector('.immersive-toggle').getAttribute('aria-label')};})()`);
+    assert.equal(expanded.sameClock, true);
+    assert.ok(expanded.face.width > normal.width + 60);
+    assert.ok(Math.abs(expanded.face.x + expanded.face.width / 2 - 590) < 2);
+    assert.ok(Math.abs(expanded.face.y + expanded.face.height / 2 - 425) < 2);
+    assert.ok(expanded.chrome.every((visibility) => visibility === 'hidden'));
+    assert.equal(expanded.label, '退出沉浸模式');
+    assert.equal(await evaluate(main, '!!document.querySelector(".toast:not(.business-error)")'), false, '沉浸中不显示此前普通操作的成功提示');
+    assert.deepEqual(await state(main), before);
+    await screenshot(main, 'immersive-dark-1180x850');
+    await evaluateModule(main, '/src/lib/appearance.ts', 'module.appearance.setTheme("light");');
+    await viewport(main, 760, 640);
+    await screenshot(main, 'immersive-light-760x640');
+    const clock = await evaluate(main, 'document.querySelector(".flip-clock").getBoundingClientRect().toJSON()');
+    assert.ok(clock.x >= 0 && clock.right <= 760 && clock.y >= 0 && clock.bottom <= 640);
+    await key(main, 'Escape');
+    await waitDOM(main, '!document.querySelector(".daily-shell").classList.contains("immersive")', 'Escape退出沉浸');
+    assert.equal(await evaluate(main, 'document.activeElement===document.querySelector(".immersive-toggle")'), true);
+    await command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }, main);
+    await evaluate(main, 'document.querySelector(".immersive-toggle").click();document.querySelector(".immersive-toggle").click();document.querySelector(".immersive-toggle").click();');
+    await waitDOM(main, 'document.querySelector(".immersive-toggle").getAttribute("aria-pressed")==="true"', '快速切换以最终意图为准');
+    assert.equal(await evaluate(main, 'document.querySelector(".focus-timer-face").getAnimations().some(animation=>animation.playState==="running")'), false, '减少动态效果不执行空间动画');
+    await key(main, 'Escape');
+    await command('Emulation.setEmulatedMedia', { features: [] }, main);
+    await evaluateModule(main, '/src/lib/appearance.ts', 'module.appearance.setTheme("dark");');
+    await viewport(main, 1180, 850);
+    assert.deepEqual(await state(main), before);
+    return { normal, expanded, sharedClock: true, reducedMotion: true };
   });
 
   await check('深色展开侧栏常用尺寸与最小尺寸', async () => {
@@ -325,7 +368,7 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     await expandSidebar(main);
     await key(main, 'Escape');
     assert.equal(await evaluate(main, 'document.activeElement === document.querySelector(".sidebar-toggle")'), true);
-    assert.equal(await evaluate(main, 'document.querySelector(".sidebar-scroll").hidden'), true);
+    await waitDOM(main, 'document.querySelector(".sidebar-scroll").hidden', '侧栏退场后隐藏');
     assert.deepEqual(await state(main), before);
     await viewport(main, 1180, 850);
     await screenshot(main, 'main-collapsed-dark-1180x850');

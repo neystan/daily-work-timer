@@ -293,6 +293,7 @@ function createHarness(client, controller, baseUrl, output, report) {
   async function expandSidebar(session) {
     if (await evaluate(session, 'document.querySelector(".sidebar-toggle")?.getAttribute("aria-expanded") === "false"')) await click(session, '.sidebar-toggle');
     await waitDOM(session, '!document.querySelector(".sidebar-scroll").hidden', '侧栏展开');
+    await waitDOM(session, '[...document.querySelectorAll(".task-sidebar,.focus-timer-face")].every(element=>element.getAnimations().every(animation=>animation.playState!=="running"))', '侧栏布局过渡完成');
   }
   return { baseUrl, command, evaluate, evaluateModule, createPage, viewport, click, key, fill, state, waitDOM, screenshot, navigate, check, expandSidebar,
     waitUntil: (read, label, timeoutMs) => waitUntil(read, label, { signal, timeoutMs }) };

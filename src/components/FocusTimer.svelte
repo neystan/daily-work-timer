@@ -13,7 +13,7 @@
   import FlipClock from './FlipClock.svelte';
   import ElapsedEditor from './ElapsedEditor.svelte';
 
-  let { task, visible = true, onstarted }: { task: Task; visible?: boolean; onstarted?: () => void } = $props();
+  let { task, visible = true, immersive = false, onstarted }: { task: Task; visible?: boolean; immersive?: boolean; onstarted?: () => void } = $props();
   const surfaceElapsed = getContext<Readable<number> | undefined>(SURFACE_ELAPSED) ?? previewElapsed;
   const runningHere = $derived($preview.activeTaskId === task.id && $preview.isRunning);
   const elapsedSeconds = $derived(taskElapsedSeconds(task, $preview, $surfaceElapsed));
@@ -56,11 +56,11 @@
   }
 </script>
 
-<section class="focus-timer" class:is-overtime={remaining < 0} aria-label="当前任务计时">
+<section class="focus-timer" class:is-overtime={remaining < 0} class:is-immersive={immersive} aria-label="当前任务计时">
   <div class="focus-timer-face">
   <svg class="focus-timer-ring" viewBox="0 0 100 100" aria-hidden="true">
-    <circle class="focus-timer-ring-track" cx="50" cy="50" r="48.5" />
-    <circle class="focus-timer-ring-value" cx="50" cy="50" r="48.5" pathLength="100" stroke-dasharray={`${progress} 100`} opacity={progress === 0 ? 0 : 1} />
+    <circle class="focus-timer-ring-track" cx="50" cy="50" r={immersive ? 49.4 : 48.5} />
+    <circle class="focus-timer-ring-value" cx="50" cy="50" r={immersive ? 49.4 : 48.5} pathLength="100" stroke-dasharray={`${progress} 100`} opacity={progress === 0 ? 0 : 1} />
   </svg>
   <div class="focus-timer-face-content">
   <div class="focus-timer-context">
@@ -115,7 +115,7 @@
   }
   .focus-timer-face { position: relative; width: min(100cqw, 100cqh); aspect-ratio: 1; }
   .focus-timer-ring { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-  .focus-timer-ring circle { fill: none; stroke-width: .7; }
+  .focus-timer-ring circle { fill: none; stroke-width: .7; transition: r 280ms cubic-bezier(.16,1,.3,1); }
   .focus-timer-ring-track { stroke: var(--rule); }
   .focus-timer-ring-value { stroke: var(--sage); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; }
   .focus-timer-face-content { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(12px, 3cqmin, 26px); }
@@ -176,5 +176,6 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .focus-timer-controls button { transition: none; }
+    .focus-timer-ring circle { transition: none; }
   }
 </style>

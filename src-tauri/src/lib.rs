@@ -70,6 +70,7 @@ struct ShellState {
     timer_position: AtomicU64,
     timer_position_valid: AtomicBool,
     restore_main_maximized: AtomicBool,
+    main_immersive: AtomicBool,
     #[cfg(windows)]
     memory_policy_pending: AtomicBool,
     exiting: AtomicBool,
@@ -90,6 +91,7 @@ impl Default for ShellState {
             timer_position: AtomicU64::new(0),
             timer_position_valid: AtomicBool::new(false),
             restore_main_maximized: AtomicBool::new(false),
+            main_immersive: AtomicBool::new(false),
             #[cfg(windows)]
             memory_policy_pending: AtomicBool::new(false),
             exiting: AtomicBool::new(false),
@@ -252,6 +254,9 @@ fn apply_window_mode(
             if state.restore_main_maximized.load(Ordering::SeqCst) {
                 native(window.maximize())?;
             }
+            if state.main_immersive.load(Ordering::SeqCst) {
+                native(window.set_fullscreen(true))?;
+            }
         }
     }
     native(window.show())?;
@@ -302,7 +307,7 @@ fn switch_window_mode(app: &AppHandle, target: WindowMode, focus: bool) -> Resul
         // Unmaximize before recording normal bounds, including a minimized main.
         // Tao clears its maximized flag on SIZE_MINIMIZED. In that case retain
         // the last visible-state observation instead of overwriting it with false.
-        if !state.minimized.load(Ordering::SeqCst) {
+        if !state.minimized.load(Ordering::SeqCst) && !state.main_immersive.load(Ordering::SeqCst) {
             state
                 .restore_main_maximized
                 .store(native(window.is_maximized())?, Ordering::SeqCst);
@@ -375,6 +380,44 @@ async fn native_set_pinned(app: AppHandle, pinned: bool) -> Result<(), String> {
     }
     *saved = pinned;
     Ok(())
+}
+
+// 沉浸只作用于主窗口，和模式切换共用锁，防止迟到的请求让小窗进入全屏。
+#[tauri::command]
+async fn native_set_immersive(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let state = app.state::<ShellState>();
+    let _lock = state
+        .timer_pinned
+        .lock()
+        .map_err(|error| error.to_string())?;
+    if state.exiting.load(Ordering::SeqCst)
+        || WindowModeChange::from_packed(state.window_mode.load(Ordering::SeqCst)).mode
+            != WindowMode::Main
+    {
+        return Ok(false);
+    }
+    let window = app
+        .get_webview_window(MAIN_WINDOW)
+        .ok_or_else(|| "主窗口暂时无法进入沉浸模式。".to_string())?;
+    let previous = state.main_immersive.load(Ordering::SeqCst);
+    if previous == enabled {
+        return Ok(enabled);
+    }
+    state.transitioning.store(true, Ordering::SeqCst);
+    let _transition = TransitionGuard(&state.transitioning);
+    if enabled {
+        state
+            .restore_main_maximized
+            .store(native(window.is_maximized())?, Ordering::SeqCst);
+    }
+    state.main_immersive.store(enabled, Ordering::SeqCst);
+    if let Err(error) = window.set_fullscreen(enabled) {
+        state.main_immersive.store(previous, Ordering::SeqCst);
+        return Err(error.to_string());
+    }
+    // 读取尺寸等待此前设置完成，几何事件不覆盖普通窗口的恢复信息。
+    let _ = native(window.inner_size())?;
+    Ok(enabled)
 }
 
 // 只在小窗模式下应用内容尺寸，和模式切换共用锁，迟到的请求不能缩小主窗口。
@@ -598,6 +641,7 @@ fn run_with_options(output: Option<(PathBuf, u64, bool)>, business_output: Optio
             native_open_timer,
             native_open_main,
             native_set_pinned,
+            native_set_immersive,
             native_set_widget_layout,
             native_runtime_info,
             probe::native_probe_report,
@@ -651,7 +695,11 @@ fn run_with_options(output: Option<(PathBuf, u64, bool)>, business_output: Optio
                     let mode =
                         WindowModeChange::from_packed(state.window_mode.load(Ordering::SeqCst))
                             .mode;
-                    if !transitioning && !minimized && mode == WindowMode::Main {
+                    if !transitioning
+                        && !minimized
+                        && mode == WindowMode::Main
+                        && !state.main_immersive.load(Ordering::SeqCst)
+                    {
                         state.main_size.store(pack_size(*size), Ordering::SeqCst);
                         let app = window.app_handle().clone();
                         tauri::async_runtime::spawn(async move {
@@ -666,6 +714,7 @@ fn run_with_options(output: Option<(PathBuf, u64, bool)>, business_output: Optio
                             let visible_main = || {
                                 !state.minimized.load(Ordering::SeqCst)
                                     && !state.transitioning.load(Ordering::SeqCst)
+                                    && !state.main_immersive.load(Ordering::SeqCst)
                                     && WindowModeChange::from_packed(
                                         state.window_mode.load(Ordering::SeqCst),
                                     )
@@ -700,6 +749,9 @@ fn run_with_options(output: Option<(PathBuf, u64, bool)>, business_output: Optio
                         let mode =
                             WindowModeChange::from_packed(state.window_mode.load(Ordering::SeqCst))
                                 .mode;
+                        if mode == WindowMode::Main && state.main_immersive.load(Ordering::SeqCst) {
+                            return;
+                        }
                         save_position(&state, mode, *position);
                     }
                 }

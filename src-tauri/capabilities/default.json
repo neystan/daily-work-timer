@@ -7,6 +7,7 @@
     "allow-native-open-timer",
     "allow-native-open-main",
     "allow-native-set-pinned",
+    "allow-native-set-immersive",
     "allow-native-set-widget-layout",
     "allow-native-runtime-info",
     "allow-native-probe-report",

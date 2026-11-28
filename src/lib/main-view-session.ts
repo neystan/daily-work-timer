@@ -10,6 +10,7 @@ interface FocusSession {
 export interface MainViewSession {
   screen: 'focus' | 'history' | 'settings';
   sidebarOpen?: boolean;
+  immersive?: boolean;
   sidebarScroll?: number;
   filter: 'all' | 'pending' | 'completed';
   editingTaskId: string | null;
