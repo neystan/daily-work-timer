@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-// 保留现有实际前端检查并覆盖时长修正，所有操作都由独立浏览器运行器提供。
+// 保留已有交互检查，并使用隔离预览数据覆盖统计、小窗和时长修正。
 export async function runBrowserScenarios({ baseUrl, command, createPage, waitDOM, state, evaluate, evaluateModule, expandSidebar, screenshot, viewport, check, click, fill, waitUntil, navigate, key }) {
   const main = await createPage(baseUrl);
   await waitDOM(main, '!!document.querySelector(".focus-timer-toggle")', '主计时器加载');
@@ -382,6 +382,50 @@ export async function runBrowserScenarios({ baseUrl, command, createPage, waitDO
     await screenshot(main, 'elapsed-editor-result-dark-1180x850');
     await evaluateModule(main, '/src/lib/preview-store.ts', `await module.preview.setElapsed(${JSON.stringify(rustId)},${task.elapsedSeconds});`);
     return { keptRunning: true, correctionSource: 'adjustment', baseline };
+  });
+
+  await check('统计自动汇总、柱形悬停离开清理、占比联动和记录编辑入口', async () => {
+    await navigate(main, '计时');
+    await click(main, '.focus-timer-toggle');
+    await navigate(main, '记录');
+    await waitDOM(main, '!!document.querySelector(".statistics")', '统计界面');
+    await click(main, '.periods button:last-child');
+    await evaluate(main, `for(const [label,value]of [['统计开始日期','2020-01-01'],['统计结束日期','2030-12-31']]){const input=document.querySelector('input[aria-label="'+label+'"]');input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));}`);
+    await waitDOM(main, 'document.querySelector(".range-caption").textContent.includes("2020-01-01")', '自定义范围');
+    const count = await evaluate(main, 'Number(document.querySelector(".statistics").dataset.bucketCount)');
+    assert.ok(count <= 32 && count > 0);
+    const bar = await evaluate(main, `(() => {const el=[...document.querySelectorAll('[data-statistics-bar]')].find(el=>el.getBoundingClientRect().height>1);return el?.getBoundingClientRect().toJSON();})()`);
+    assert.ok(bar, '真实记录存在可悬停柱形');
+    await pointer('mouseMoved', { x: bar.x + bar.width / 2, y: bar.y + bar.height / 2 });
+    await waitDOM(main, '!!document.querySelector(".chart-tooltip")', '柱形明细');
+    await pointer('mousePressed', { x: bar.x + bar.width / 2, y: bar.y + bar.height / 2 }, true);
+    await pointer('mouseReleased', { x: bar.x + bar.width / 2, y: bar.y + bar.height / 2 });
+    await screenshot(main, 'statistics-trend-hover-dark-1180x850');
+    await pointer('mouseMoved', { x: bar.x + bar.width + 8, y: bar.y + bar.height / 2 });
+    await waitDOM(main, '!document.querySelector(".chart-tooltip")', '点击后移开柱形也清理提示');
+    await click(main, '.chart-switch button:last-child');
+    await waitDOM(main, '!!document.querySelector("[data-statistics-task]")', '任务占比');
+    const share = await evaluate(main, 'document.querySelector("[data-statistics-task]").getBoundingClientRect().toJSON()');
+    await pointer('mouseMoved', { x: share.x + 20, y: share.y + share.height / 2 });
+    assert.equal(await evaluate(main, 'document.querySelectorAll(".segment.active").length'), 1);
+    await pointer('mouseMoved', { x: 100, y: 100 });
+    assert.equal(await evaluate(main, 'document.querySelectorAll(".segment.active").length'), 0);
+    await screenshot(main, 'statistics-share-dark-1180x850');
+    await evaluateModule(main, '/src/lib/appearance.ts', 'module.appearance.setTheme("light");');
+    await viewport(main, 760, 640);
+    await screenshot(main, 'statistics-share-light-760x640');
+    assert.ok(await evaluate(main, 'document.documentElement.scrollWidth<=innerWidth'));
+    await click(main, '.record-details>summary');
+    await waitDOM(main, '!!document.querySelector(".records-table")', '记录明细入口');
+    await click(main, '.records-table button[aria-label^="编辑"]:not(:disabled)');
+    await waitDOM(main, 'document.querySelector(".record-editor").open', '保留记录编辑');
+    await key(main, 'Escape');
+    await evaluateModule(main, '/src/lib/appearance.ts', 'module.appearance.setTheme("dark");');
+    await viewport(main, 1180, 850);
+    assert.equal((await state(main)).isRunning, true, '查看统计不暂停当前任务');
+    await navigate(main, '计时');
+    await click(main, '.focus-timer-toggle');
+    return { bucketCount: count, clickDoesNotPin: true, linkedShare: true, keptRecordEditor: true };
   });
 
   await check('菜单删除接线与删除全部任务后的空态', async () => {

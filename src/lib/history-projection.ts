@@ -57,3 +57,22 @@ export function allocationElapsed(date: string | undefined, anchor: number, elap
   const { start, end } = zonedDayBounds(date, timeZone);
   return Math.max(0, (Math.min(end, anchor + elapsed * 1000) - Math.max(start, anchor)) / 1000);
 }
+
+/** 只为可见统计投影尚未落盘的片段，沿用原记录身份并按实际日期分配。 */
+export function projectRunningHistory(records: StudyRecord[], recordId: string | null, anchor: number, elapsed: number, timeZone = 'system'): StudyRecord[] {
+  if (!recordId || elapsed <= 0 || !Number.isFinite(anchor)) return records;
+  return records.map((record) => {
+    if (record.id !== recordId || record.source !== 'timer') return record;
+    const live = { ...record, startedAt: new Date(anchor).toISOString(), durationSeconds: elapsed, allocations: undefined };
+    const days = new Map<string, { date: string; startedAt: string; durationSeconds: number }>();
+    // 同一天只能有一笔分配，避免明细表产生相同记录键的重复行。
+    for (const part of [...allocations(record, timeZone), ...allocations(live, timeZone)]) {
+      const before = days.get(part.date);
+      days.set(part.date, before ? {
+        ...before, durationSeconds: before.durationSeconds + part.durationSeconds,
+        startedAt: localDateTimeTimestamp(before.startedAt, timeZone) <= localDateTimeTimestamp(part.startedAt, timeZone) ? before.startedAt : part.startedAt,
+      } : { ...part });
+    }
+    return { ...record, durationSeconds: record.durationSeconds + elapsed, allocations: [...days.values()] };
+  });
+}

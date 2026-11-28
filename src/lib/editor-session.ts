@@ -14,6 +14,7 @@ export interface TaskEditorSession {
 }
 
 export interface HistoryViewSession {
+  statistics?: import('./statistics.ts').StatisticsSession;
   mode: 'date' | 'task' | 'all';
   selectedDate: string;
   selectedTask: string;

@@ -1,14 +1,17 @@
 <!-- Intent: 对照每天与每项任务的投入；Hierarchy: 账页记录为主体、时长右对齐、汇总退后；Palette: 纸白石墨苔绿；Depth: 表面与页线；Surfaces: 近白账页、弹窗轻浮层；Typography: 18/14/12、数字等宽；Spacing: 4px 网格、24px 分区、44px 控件。 -->
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
-  import { CalendarDays, Pencil, Plus, Trash2, X } from '@lucide/svelte';
+  import { tick, untrack, getContext } from 'svelte';
+  import type { Readable } from 'svelte/store';
+  import { Pencil, Plus, Trash2, X } from '@lucide/svelte';
   import Button from './Button.svelte';
-  import RunningDuration from './RunningDuration.svelte';
+  import StatisticsDashboard from './StatisticsDashboard.svelte';
   import { formatRecordDuration as formatDuration } from '../lib/record-duration';
-  import { calendarDateLabel, dateTimeInput, inputInstant, zonedDateTime, resolveTimeZone, timeZoneLabel } from '../lib/time-zone';
+  import { calendarDateLabel, dateTimeInput, inputInstant, zonedDateTime } from '../lib/time-zone';
   import type { ManualRecordDraft, StudyRecord, Task } from '../lib/types';
   import { businessError } from '../lib/native-business';
-  import { historyDates, historyRows } from '../lib/history-projection';
+  import { historyRows, projectRunningHistory } from '../lib/history-projection';
+  import { previewElapsed, businessMetadata } from '../lib/preview-store';
+  import { SURFACE_ELAPSED } from '../lib/display-clock';
   import type { HistoryRow } from '../lib/history-projection';
   import type { HistoryViewSession } from '../lib/editor-session';
 
@@ -37,16 +40,25 @@
   let durationMinutes = $state(initialSession?.durationMinutes ?? '30');
   let errors = $state<Record<string, string>>({ ...initialSession?.errors });
   let saving = $state(false);
+  let statistics = $state<StatisticsDashboard>();
+  let detailsOpen = $state(initialSession?.statistics?.detailsOpen ?? false);
+  let rangeFrom = $state('');
+  let rangeTo = $state('');
+  const surfaceElapsed = getContext<Readable<number> | undefined>(SURFACE_ELAPSED) ?? previewElapsed;
+  const projectedRecords = $derived(projectRunningHistory(records, blockedRecordId, $businessMetadata.updatedAt, $surfaceElapsed, timeZone));
 
+  // 保存图表与记录编辑会话，小窗返回时不丢失范围和草稿。
   export function snapshot(): HistoryViewSession {
     return {
+      statistics: statistics ? { ...statistics.snapshot(), detailsOpen } : initialSession?.statistics,
       mode, selectedDate, selectedTask, editorOpen, editingId, manualTaskId,
       startedAt, durationMinutes, errors: { ...errors },
     };
   }
 
   const modes: { id: GroupMode; label: string }[] = [{ id: 'date', label: '按日期' }, { id: 'task', label: '按任务' }, { id: 'all', label: '全部记录' }];
-  let dates = $derived(historyDates(records, timeZone));
+  const rangedDateRows = $derived(historyRows(projectedRecords, { mode: 'date', selectedDate: '', selectedTask: '' }, timeZone).filter((row) => (!rangeFrom || row.groupDate! >= rangeFrom) && (!rangeTo || row.groupDate! <= rangeTo)));
+  let dates = $derived([...new Set(rangedDateRows.map((row) => row.groupDate!))].sort().reverse());
   let taskOptions = $derived.by(() => {
     const options = tasks.map((task) => ({ id: task.id, title: task.title }));
     const known = new Set(options.map((option) => option.id));
@@ -55,7 +67,16 @@
     }
     return options;
   });
-  let filteredRows = $derived(historyRows(records, { mode, selectedDate, selectedTask }, timeZone));
+  let filteredRows = $derived.by(() => {
+    const rows = rangedDateRows.filter((row) => (!selectedDate || row.groupDate === selectedDate) && (!selectedTask || row.record.taskId === selectedTask));
+    if (mode === 'date' || selectedDate) return rows;
+    const joined = new Map<string, HistoryRow>();
+    for (const row of rows) {
+      const before = joined.get(row.record.id);
+      joined.set(row.record.id, before ? { ...before, displaySeconds: before.displaySeconds + row.displaySeconds } : { ...row, groupDate: undefined });
+    }
+    return [...joined.values()];
+  });
   let recordCount = $derived(new Set(filteredRows.map((row) => row.record.id)).size);
   let totalSeconds = $derived(filteredRows.reduce((sum, row) => sum + row.displaySeconds, 0));
   let groups = $derived.by(() => {
@@ -125,10 +146,14 @@
 
 <section class="history-view" aria-labelledby="history-title">
   <header class="view-header">
-    <div><h1 id="history-title">历史记录</h1><p class="muted">按{timeZoneLabel(resolveTimeZone(timeZone))}查看与补记。</p></div>
+    <div><h1 id="history-title">学习统计</h1></div>
     <Button variant="primary" onclick={() => openEditor()} disabled={!tasks.length}><Plus size={18} strokeWidth={1.7} />补记时间</Button>
   </header>
 
+  <StatisticsDashboard bind:this={statistics} records={projectedRecords} {tasks} {timeZone} {loaded} session={initialSession?.statistics} onrangechange={(from, to) => { rangeFrom = from; rangeTo = to; }} />
+
+  <details class="record-details" bind:open={detailsOpen}>
+  <summary>记录明细</summary>
   <div class="history-toolbar">
     <div class="view-switch" role="group" aria-label="记录排列方式">
       {#each modes as item}<button type="button" aria-pressed={mode === item.id} onclick={() => mode = item.id}>{item.label}</button>{/each}
@@ -139,7 +164,7 @@
     </div>
   </div>
 
-  <p class="history-summary" aria-live="polite"><span>{recordCount} 段记录</span><span class="summary-separator" aria-hidden="true">·</span>总投入 <strong>{#if filteredRows.some((row) => row.record.id === blockedRecordId)}<RunningDuration seconds={totalSeconds} date={selectedDate || undefined} />{:else}{formatDuration(totalSeconds)}{/if}</strong>{#if selectedDate || selectedTask}<button class="text-button clear-filter" type="button" onclick={clearFilters}>清除筛选</button>{/if}</p>
+  <p class="history-summary" aria-live="polite"><span>{recordCount} 笔记录</span><span class="summary-separator" aria-hidden="true">·</span>总投入 <strong>{formatDuration(totalSeconds)}</strong>{#if selectedDate || selectedTask}<button class="text-button clear-filter" type="button" onclick={clearFilters}>清除筛选</button>{/if}</p>
 
   {#if !loaded}
     <p class="muted" role="status">正在读取历史记录…</p>
@@ -147,7 +172,7 @@
     <div class="history-ledger">
       {#each groups as [key, entries] (key)}
         <section class="record-group" aria-label={mode === 'date' ? dateLabel(key) : mode === 'task' ? taskTitle(key) : '全部记录'}>
-          <div class="group-heading"><h2>{mode === 'date' ? dateLabel(key) : mode === 'task' ? taskTitle(key) : '全部记录'}</h2><span>{#if entries.some((row) => row.record.id === blockedRecordId)}<RunningDuration seconds={entries.reduce((sum, row) => sum + row.displaySeconds, 0)} date={mode === 'date' ? key : selectedDate || undefined} />{:else}{formatDuration(entries.reduce((sum, row) => sum + row.displaySeconds, 0))}{/if}</span></div>
+          <div class="group-heading"><h2>{mode === 'date' ? dateLabel(key) : mode === 'task' ? taskTitle(key) : '全部记录'}</h2><span>{formatDuration(entries.reduce((sum, row) => sum + row.displaySeconds, 0))}</span></div>
           <div class="table-scroll">
             <table class="data-table records-table">
               <thead><tr><th scope="col">开始时间</th><th scope="col">任务</th><th scope="col" class="duration-column">投入时长</th><th scope="col" class="actions-column"><span class="visually-hidden">操作</span></th></tr></thead>
@@ -156,7 +181,7 @@
                 <tr>
                   <td class="timestamp"><time datetime={row.displayStartedAt}>{mode === 'date' ? zonedDateTime(row.displayStartedAt, timeZone).slice(11, 16) : `${zonedDateTime(row.displayStartedAt, timeZone).slice(5, 10)} ${zonedDateTime(row.displayStartedAt, timeZone).slice(11, 16)}`}</time></td>
                   <td><span class="record-task">{taskTitle(record.taskId)}</span><span class="record-source">{record.source === 'adjustment' ? '时长修正' : record.source === 'completion' ? '完成补时' : record.source === 'manual' ? '手动补记' : '计时记录'}</span></td>
-                  <td class="duration-column"><span class="record-duration">{#if record.id === blockedRecordId}<RunningDuration seconds={row.displaySeconds} date={row.groupDate} />{:else}{formatDuration(row.displaySeconds)}{/if}</span></td>
+                  <td class="duration-column"><span class="record-duration">{formatDuration(row.displaySeconds)}</span></td>
                   <td class="actions-column"><div class="row-actions">{#if record.source !== 'adjustment'}<Button variant="ghost" size="icon" aria-label={`编辑${taskTitle(record.taskId)}的记录`} disabled={record.id === blockedRecordId} title={record.id === blockedRecordId ? '请先暂停，再编辑当前记录' : '编辑记录'} onclick={() => openEditor(record)}><Pencil size={16} strokeWidth={1.7} /></Button>{/if}<Button variant="ghost" size="icon" aria-label={`删除${taskTitle(record.taskId)}的记录`} disabled={record.id === blockedRecordId} title={record.id === blockedRecordId ? '请先暂停，再删除当前记录' : '删除记录'} onclick={() => ondelete(record.id)}><Trash2 size={16} strokeWidth={1.7} /></Button></div></td>
                 </tr>
               {/each}</tbody>
@@ -167,12 +192,11 @@
     </div>
   {:else}
     <div class="empty-state history-empty">
-      <span class="empty-symbol"><CalendarDays size={28} strokeWidth={1.3} /></span>
-      <h2>{records.length ? '还没有符合筛选的记录' : '时间账页，等你写下第一笔'}</h2>
-      <p>{records.length ? '试试其他日期或任务，找回那段投入。' : tasks.length ? '开始一次计时，或补记已经完成的工作。' : '先在任务页创建一项任务，再开始记录时间。'}</p>
-      {#if records.length}<Button variant="secondary" onclick={clearFilters}>查看全部记录</Button>{:else if tasks.length}<Button variant="secondary" onclick={() => openEditor()}>补记一段时间</Button>{/if}
+      <p>暂无符合范围的记录</p>
+      {#if selectedDate || selectedTask}<Button variant="secondary" onclick={clearFilters}>清除筛选</Button>{/if}
     </div>
   {/if}
+  </details>
 </section>
 
 <dialog bind:this={dialog} data-requested-open={editorOpen} class="record-editor" aria-labelledby="record-editor-title" oncancel={cancelEditor}>
@@ -190,9 +214,11 @@
 
 <style>
   .history-view { display: grid; gap: 24px; }
+  .record-details { border-top: 1px solid var(--rule); padding-top: 20px; }
+  .record-details > summary { width: max-content; color: var(--ink-secondary); cursor: pointer; margin-bottom: 20px; }
+  .history-summary { margin: 20px 0; }
   .view-header { display: flex; justify-content: space-between; align-items: center; gap: 24px; }
   h1 { margin: 4px 0 8px; font-size: 28px; font-weight: 600; letter-spacing: -.03em; }
-  .view-header .muted { margin: 0; font-size: 14px; }
   .history-toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex-wrap: wrap; }
   .view-switch { display: flex; gap: 4px; padding: 4px; background: var(--field); border-radius: var(--radius-control); }
   .view-switch button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 4px; color: var(--ink-secondary); background: transparent; font: inherit; font-size: 13px; cursor: pointer; }
@@ -226,9 +252,7 @@
   .actions-column { width: 112px; }
   .row-actions { display: flex; justify-content: flex-end; gap: 4px; }
   .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .history-empty { min-height: 320px; padding: 48px 24px; }
-  .empty-symbol { display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; color: var(--sage); background: var(--sage-soft); border-radius: var(--radius-panel); }
-  .history-empty h2 { margin: 20px 0 8px; font-size: 18px; font-weight: 500; }
+  .history-empty { min-height: 140px; padding: 24px; }
   .history-empty p { color: var(--ink-muted); margin: 0 0 24px; font-size: 14px; }
   .record-editor { width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--rule); border-radius: var(--radius-panel); background: var(--paper); color: var(--ink); box-shadow: var(--shadow-float); }
   .record-editor::backdrop { background: var(--backdrop); }
