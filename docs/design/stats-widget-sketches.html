@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>时迹 · 界面草图</title>
+  <link rel="stylesheet" href="./stats-widget-sketches.css" />
+</head>
+<body>
+  <header class="sketch-header">
+    <div><h1>时迹 · 界面草图</h1><p>示例数据 · 尚未接入应用</p></div>
+    <div class="sketch-theme" role="group" aria-label="预览外观">
+      <button type="button" data-theme-choice="light" aria-pressed="false">浅色</button>
+      <button type="button" data-theme-choice="dark" aria-pressed="true">深色</button>
+    </div>
+  </header>
+  <nav class="sketch-navigation" aria-label="草图内容">
+    <button type="button" data-panel="stats" aria-pressed="true">统计面板</button>
+    <button type="button" data-panel="widgets" aria-pressed="false">桌面小窗</button>
+    <button type="button" data-panel="edit" aria-pressed="false">时长修正与主区细节</button>
+  </nav>
+
+  <section class="sketch-panel" id="stats-panel" aria-label="统计面板草图">
+    <div class="sketch-toolbar">
+      <div class="sketch-variants" role="group" aria-label="统计布局">
+        <button type="button" data-stats-variant="chart" aria-pressed="true">图表为主</button>
+        <button type="button" data-stats-variant="share" aria-pressed="false">占比与任务</button>
+      </div>
+      <span class="sketch-note" id="stats-note">悬停查看时段明细；范围较大时自动汇总。</span>
+    </div>
+    <div class="mock-window">
+      <div class="mock-header"><span class="mock-brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M22.5 5.5A12.3 12.3 0 1 0 28.3 16M16 8.5V16L21 19M26 5.5V9.5" /></svg>时迹</span><span>桌面小窗</span></div>
+      <div class="mock-workspace">
+        <nav class="mock-navigation" aria-label="应用导航示意">
+          <span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 6.5V12L16 14"/></svg>计时</span>
+          <span class="selected"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5H21M6.5 16V11M12 16V5M17.5 16V8"/></svg>统计</span>
+          <span class="mock-settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 3.5H14.5L15.3 6L18 7L20.4 6.4L22 10.6L20 12.5L19.5 15.2L20.5 17.5L16.8 20L14.5 18.8H11.5L9.4 20L5.5 17.5L6.5 15L6 12.5L4 10.6L5.8 6.4L8 7Z"/><circle cx="13" cy="12" r="3"/></svg>设置</span>
+        </nav>
+        <main class="mock-body" id="stats-mount"></main>
+      </div>
+    </div>
+  </section>
+
+  <section class="sketch-panel" id="widgets-panel" aria-label="桌面小窗草图" hidden>
+    <div class="sketch-toolbar">
+      <p class="sketch-note">移入显示标题与操作，移出只留时间。拖动边缘或角落调整大小。</p>
+      <label class="sketch-field">显示状态<select id="widget-state"><option value="running">正常计时</option><option value="paused">暂停</option><option value="overtime">超时计时</option></select></label>
+    </div>
+    <div class="desktop-stage widget-hover-stage" id="widget-clock" aria-label="可缩放的桌面小窗草图"></div>
+    <p class="sketch-footnote">这里演示悬停与缩放交互，尚未接入原生桌面窗口。</p>
+    <div class="widget-sample-tools"><label><input type="checkbox" id="widget-short-time" />短时间格式</label><label><input type="checkbox" id="widget-long-title" />长任务名称</label><span id="widget-feedback" role="status"></span></div>
+  </section>
+
+  <section class="sketch-panel" id="edit-panel" aria-label="时长修正与主区细节草图" hidden>
+    <div class="sketch-toolbar"><p class="sketch-note">点击“已投入”后的时间或左侧卡片的已用时间，可直接输入并按 Enter 确认，Esc 取消。</p></div>
+    <div class="detail-preview">
+      <div class="detail-task">
+        <div class="detail-task-heading"><input type="checkbox" aria-label="完成后端学习（示意）" /><strong>后端学习</strong><span>每日</span><span aria-hidden="true">···</span></div>
+        <div class="detail-task-time"><button class="inline-duration" type="button" data-duration-edit title="点击修正已投入时长">01:12:46</button><span>/ 03:00:00</span><button class="detail-play" type="button" aria-label="开始／暂停示意"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5L18 12L8 18.5Z" /></svg></button></div>
+      </div>
+      <div class="detail-focus">
+        <svg class="detail-circle" viewBox="0 0 100 100" aria-hidden="true"><circle class="detail-track" cx="50" cy="50" r="49"/><circle class="detail-fill" cx="50" cy="50" r="49" pathLength="100"/></svg>
+        <div class="detail-title"><span class="detail-indicator"></span><h2>后端学习</h2></div>
+        <div class="detail-digits" aria-label="剩余时间">01:47:14</div>
+        <div class="detail-actions"><button type="button" id="detail-toggle">暂停</button><button type="button" id="detail-complete">完成</button></div>
+        <div class="detail-spent">已投入 <button type="button" class="inline-duration" data-duration-edit title="点击修正已投入时长">01:12:46</button><span>目标 3 小时</span></div>
+        <p id="duration-error" role="status"></p>
+      </div>
+      <footer class="detail-footer"><span>今日累计 <strong id="detail-total">01:12:46</strong></span><div class="flat-theme" role="group" aria-label="融入背景的外观切换"><button type="button" data-detail-theme="light"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 2V4M12 20V22M2 12H4M20 12H22M4.9 4.9L6.3 6.3M17.7 17.7L19.1 19.1M4.9 19.1L6.3 17.7M17.7 6.3L19.1 4.9"/></svg>浅色</button><button type="button" data-detail-theme="dark" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14A8.5 8.5 0 0 1 10 3.5A8.5 8.5 0 1 0 20.5 14Z"/></svg>深色</button></div></footer>
+    </div>
+  </section>
+  <script type="module" src="./stats-widget-sketches.js"></script>
+</body>
+</html>
