@@ -1,14 +1,43 @@
 # Windows 桌面编译环境
 
-当前机器：Windows 11 x64、Node可用、WebView2已安装；Rust1.100.0、Cargo1.100.0及MSVC14.44.35207已安装。Tauri首次release编译成功。当前进程不是管理员。
+本文区分当前通用开发入口与 2026-11-26 的本机安装记录。仓库不要求其他电脑拥有 F 盘，也不自动安装或重定位开发工具。
 
 ## 需要安装的组件
 
 1. Microsoft Visual Studio 2022 Build Tools（无需完整 Visual Studio IDE）。
 2. “使用 C++ 的桌面开发”工作负载中的 MSVC x64/x86 编译工具和一个 Windows SDK。
-3. Rust stable MSVC 工具链，minimal 配置；按用户要求放F盘，无需改写系统 PATH。
+3. Rust stable MSVC 工具链，minimal 配置；版本至少满足 `src-tauri/Cargo.toml` 的 `package.rust-version`。
+4. Node.js 版本满足 `package.json` 的 `engines.node`；项目使用 `.node-version` 记录默认版本。
+5. WebView2 Runtime，供开发窗口和打包后程序运行。
 
-## 已确认的 F 盘位置
+## 当前开发入口与路径
+
+```powershell
+npm ci
+npm run desktop:doctor
+npm run desktop:dev
+# 只构建程序
+npm run desktop:build
+# 完整构建并制作 Windows 安装包
+npm run desktop:package
+```
+
+这些 npm 命令直接使用标准 Tauri／Cargo CLI。`desktop:doctor` 只检查当前环境和项目版本要求，不安装工具、不修改 PATH 或用户环境。桌面开发端口为 5174，浏览器预览 `npm run dev` 使用 5173。
+
+工具位置由开发者已有的标准环境决定：
+
+- 默认 Cargo 命令位于 `%USERPROFILE%\.cargo\bin`；自定义安装使用 `%CARGO_HOME%\bin`。相应目录需可由 PATH 找到。
+- 自定义 Rust／Cargo 安装可设置 `RUSTUP_HOME`、`CARGO_HOME`；更改后重新打开终端。
+- `CARGO_TARGET_DIR` 可指定编译输出目录；未设置且未通过 Cargo 配置覆盖时，本项目的 Cargo 产物通常位于 `src-tauri/target`。
+- `TEMP`／`TMP` 等系统设置决定临时文件位置。仓库不强制指定磁盘或用户名。
+
+`scripts/desktop.mjs` 仅为兼容旧调用保留，转发到标准 CLI，不再替子进程设置 F 盘工具链、缓存或临时目录。已有 F 盘配置可以继续通过开发者本机环境使用，无需写入仓库。
+
+微软 Build Tools 首次安装需要管理员授权。安装器若显示 UAC，应由用户确认；本项目不绕过该授权。运行已打包的程序不需要这些源码开发工具。
+
+## 2026-11-26 本机 F 盘安装记录
+
+以下是该次安装与首次构建的历史证据，不是通用默认值，也不表示本次文档更新重新核验过所有组件。该次环境为 Windows 11 x64，已安装 Rust 1.100.0、Cargo 1.100.0、MSVC 14.44.35207 和 WebView2，并完成首次 Release 编译。
 
 | 内容 | 路径 |
 | --- | --- |
@@ -31,10 +60,6 @@ Windows SDK版本10.0.26100.9457，现已安装到 `F:\DevTools\WindowsSDK10`。
 
 微软Installer自身、Windows Installer缓存和部分系统共享组件仍位于C盘；不承诺C盘零占用。
 
-`npm run desktop:dev`、`desktop:build`、`desktop:check` 通过 `scripts/desktop.mjs` 为子进程配置上述 Rust 路径，不修改系统 PATH；桌面开发端口5174与浏览器预览5173分开。
-
-微软 Build Tools 首次安装需要管理员授权。安装器若显示 UAC，应由用户确认；本项目不绕过该授权。
-
 ## 官方来源
 
 - [Tauri Windows 前置要求](https://v2.tauri.app/start/prerequisites/)
@@ -43,4 +68,4 @@ Windows SDK版本10.0.26100.9457，现已安装到 `F:\DevTools\WindowsSDK10`。
 - [官方 Build Tools 安装器](https://aka.ms/vs/17/release/vs_BuildTools.exe)
 - [官方 Rust 安装器](https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe)
 
-用户已同意安装开发工具，并明确指定F盘。安装器已复制到上述F盘位置，不提交到Git。完成后验证工具，再继续桌面构建和性能采样。
+该次用户同意安装开发工具并明确指定 F 盘，安装器保存在上述目录，不提交到 Git。历史日志只记录当时状态；其他电脑应按自己的工具位置配置环境。
