@@ -1,16 +1,23 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "mainBinaryName": "native-desktop",
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "useLocalToolsDir": true,
     "windows": {
       "bundleVCRuntime": false,
-      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
       "nsis": {
         "installMode": "currentUser",
-        "languages": ["SimpChinese", "English"],
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
         "displayLanguageSelector": false,
         "compression": "lzma",
         "installerHooks": "installer-hooks.nsh"

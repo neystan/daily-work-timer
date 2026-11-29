@@ -1,7 +1,7 @@
 [package]
 name = "daily-work-timer"
-version = "0.1.0"
-description = "Desktop resource feasibility shell for the daily work timer"
+version = "0.2.0"
+description = "时迹：本地任务计时与投入统计"
 edition = "2021"
 rust-version = "1.100.0"
 default-run = "daily-work-timer"
