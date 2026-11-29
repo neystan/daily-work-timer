@@ -7,8 +7,10 @@
   import { taskElapsedSeconds } from './lib/preview-display';
   import { isDesktop, openMainWindow, setNativePinned, setNativeWidgetLayout, startNativeWidgetResize } from './lib/native';
   import { createAnimatedWidgetLayout } from './lib/widget-motion';
+  import type { WidgetLayout } from './lib/widget-motion';
+  import { setWebviewFloor, setWidgetWindowSize, widgetClientSize, widgetWindowSize } from './lib/widget-window';
   import { animateWindowSurface, cancelWindowSurfaceMotion, reducedSurfaceMotion } from './lib/surface-motion';
-  import type { WidgetEdge } from './lib/widget-layout';
+  import type { WidgetEdge, WidgetSize } from './lib/widget-layout';
 
   let { layoutEnabled = true }: { layoutEnabled?: boolean } = $props();
 
@@ -19,8 +21,18 @@
   let localPending = $state(false);
   const pending = $derived(localPending || $businessPending);
   const native = isDesktop();
-  const layoutQueue = createAnimatedWidgetLayout(setNativeWidgetLayout, {
-    size: () => ({ width: window.innerWidth, height: window.innerHeight }),
+  /** 边缘拉伸期间解除了 WebView 下限，视口就是窗口，卡片铺满视口而不使用记录的可见尺寸。 */
+  let floorReleased = false;
+  /** 卡片先取前后两种尺寸的较大者，窗口边界落地后再收到目标：卡片始终不小于窗口，伸缩途中不露底色。 */
+  async function applyWidgetLayout(layout: WidgetLayout): Promise<void> {
+    const before = widgetWindowSize();
+    const after = widgetClientSize(layout);
+    if (native && !floorReleased) setWidgetWindowSize({ width: Math.max(before.width, after.width), height: Math.max(before.height, after.height) });
+    await setNativeWidgetLayout(layout);
+    if (native && !floorReleased) setWidgetWindowSize(after);
+  }
+  const layoutQueue = createAnimatedWidgetLayout(applyWidgetLayout, {
+    size: widgetWindowSize,
     reduced: reducedSurfaceMotion,
     now: () => performance.now(),
     frame: (callback) => requestAnimationFrame(callback),
@@ -35,6 +47,15 @@
   async function resize(edge: WidgetEdge): Promise<void> {
     await layoutQueue.flush();
     await startNativeWidgetResize(edge);
+  }
+  // 展开尺寸作为 WebView 下限；边缘拉伸期间解除，让视口与窗口一致以便记录新尺寸。
+  function updateFloor(size: WidgetSize | null): void {
+    if (!native || !layoutEnabled) return;
+    const wasReleased = floorReleased;
+    floorReleased = size === null;
+    // 拉伸期间卡片铺满视口、跟随系统缩放；恢复下限前先记下可见尺寸（此时视口仍等于窗口），下限生效后卡片仍贴住窗口。
+    setWidgetWindowSize(size ? wasReleased ? { width: window.innerWidth, height: window.innerHeight } : widgetWindowSize() : null);
+    void setWebviewFloor(size).catch(showWindowError);
   }
   // 窗口操作失败保留可访问提示，悬停操作仍可恢复主界面。
   function showWindowError(error: unknown): void { windowError = businessError(error, '窗口调整未成功，请重试。'); }
@@ -68,8 +89,8 @@
 </script>
 
 <svelte:head><title>时迹 · 悬浮计时窗</title></svelte:head>
-<main bind:this={stage} class="widget-stage" data-window-surface="timer" data-tauri-drag-region><TimerWidget {task} {elapsedSeconds} {pending} {native} {layoutEnabled} error={windowError} isRunning={$preview.isRunning} pinned={$preferences.pinned} ontoggle={toggle} onpin={updatePin} onopen={openMain} onlayout={(layout) => layoutQueue.request(layout)} onresize={resize} onerror={showWindowError} /></main>
+<main bind:this={stage} class="widget-stage" data-window-surface="timer" data-tauri-drag-region><TimerWidget {task} {elapsedSeconds} {pending} {native} {layoutEnabled} error={windowError} isRunning={$preview.isRunning} pinned={$preferences.pinned} ontoggle={toggle} onpin={updatePin} onopen={openMain} onlayout={(layout) => layoutQueue.request(layout)} onfloor={updateFloor} onresize={resize} onerror={showWindowError} /></main>
 
 <style>
-  .widget-stage { height: var(--window-surface-height, 100dvh); min-height: 0; display: grid; place-items: center; padding: 0; background: var(--paper); overflow: hidden; }
+  .widget-stage { position: relative; height: var(--window-surface-height, 100dvh); min-height: 0; display: grid; place-items: center; padding: 0; background: var(--paper); overflow: hidden; }
 </style>

@@ -12,6 +12,7 @@
   import { animateWindowSurface, cancelWindowSurfaceMotion, presentWindowSurface } from './lib/surface-motion';
   import { registerModeMorph, createMorphCover, driveNativeMotion, virtualViewport, scheduleWindowMotion, waitForSurfaceLayout } from './lib/surface-morph';
   import { beginNativeMotion, stepNativeMotion, finishNativeMotion } from './lib/native';
+  import { setWebviewFloor, setWidgetWindowSize, webviewFloorHeight } from './lib/widget-window';
 
   const stopAppearance = initializeAppearance();
   onDestroy(stopAppearance);
@@ -97,6 +98,8 @@
       }
       windowMode = mode;
       document.documentElement.classList.toggle('timer-surface', mode === 'timer');
+      // 回到主界面后窗口已大于小窗展开尺寸，解除 WebView 下限不会改变画面。
+      if (mode === 'main') { setWidgetWindowSize(null); void setWebviewFloor(null).catch(() => {}); }
       if (mode === 'timer') {
         // Keep an already mounted page: repeated reconstruction increased measured memory.
         if (!await waitForData() || !active || revision !== currentRevision) return;
@@ -156,22 +159,29 @@
           await waitForSurfaceLayout();
           const face = destination.querySelector<HTMLElement>('.timer-widget');
           widget = { width: parseFloat(face?.style.width ?? '') || 160, height: parseFloat(face?.style.height ?? '') || 52 };
+          const expanded = { width: parseFloat(face?.style.getPropertyValue('--widget-expanded-width') ?? '') || 232, height: parseFloat(face?.style.getPropertyValue('--widget-expanded-height') ?? '') || 82 };
           restoreViewport(); restoreViewport = undefined;
+          // 收拢前给 WebView 设展开尺寸下限：窗口缩到小于展开态后网页贴住左下角，之后悬停只移动窗口边界。
+          await setWebviewFloor(expanded);
         }
         if (!active) throw new Error('窗口页面已重新加载。');
         const plan = await beginNativeMotion(target, widget);
         token = plan.token;
+        if (target === 'timer') setWidgetWindowSize({ width: plan.to.width / plan.scaleFactor, height: plan.to.height / plan.scaleFactor });
+        const floorHeight = webviewFloorHeight(plan.scaleFactor);
         restoreViewport = virtualViewport(destination, plan.to.width / plan.scaleFactor, plan.to.height / plan.scaleFactor);
         await tick();
         await waitForSurfaceLayout();
         cover.target(destination);
-        await driveNativeMotion((progress) => stepNativeMotion(plan.token, progress), (progress, actual) => cover.paint(plan, progress, actual), undefined, undefined, () => active);
+        await driveNativeMotion((progress) => stepNativeMotion(plan.token, progress), (progress, actual) => cover.paint(plan, progress, actual, floorHeight), undefined, undefined, () => active);
+        cover.thaw();
         const committed = await finishNativeMotion(plan.token);
         if (!committed) throw new Error('窗口切换已由其他操作接管。');
         token = undefined;
         await showMode(committed.mode, committed.revision);
       } catch (error) {
         if (token !== undefined) await finishNativeMotion(token, true).catch(() => null);
+        if (target === 'timer') { setWidgetWindowSize(null); await setWebviewFloor(null).catch(() => {}); }
         throw error;
       } finally {
         restoreViewport?.();

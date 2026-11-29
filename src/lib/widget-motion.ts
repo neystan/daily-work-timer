@@ -46,9 +46,10 @@ export function createAnimatedWidgetLayout(apply: (layout: WidgetLayout) => Prom
         if (generation !== revision) { revision = generation; start = current; started = source.now(); }
         const goal = desired;
         const close = Math.abs(start.width - goal.width) < .8 && Math.abs(start.height - goal.height) < .8;
-        const progress = source.reduced() || goal.immediate || close ? 1 : Math.min(1, Math.max(0, (source.now() - started) / 180));
+        const progress = source.reduced() || goal.immediate || close ? 1 : Math.min(1, Math.max(0, (source.now() - started) / 140));
         if (progress === 0) { await nextFrame(); continue; }
-        const eased = 1 - (1 - progress) ** 3;
+        // 正弦缓入缓出降低单步最大位移；原生尺寸每秒只能落地有限次，缓出曲线会把大跳步集中在首段。
+        const eased = progress === 1 ? 1 : (1 - Math.cos(Math.PI * progress)) / 2;
         const next = {
           width: start.width + (goal.width - start.width) * eased,
           height: start.height + (goal.height - start.height) * eased,

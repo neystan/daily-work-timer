@@ -65,6 +65,25 @@ export async function startNativeWidgetResize(edge: WidgetEdge): Promise<void> {
   if (isDesktop()) await getCurrentWindow().startResizeDragging(edge);
 }
 
+/** 系统缩放循环结束时的客户区尺寸（CSS 像素）与光标是否仍在窗口内。 */
+export interface NativeResizeEnd { width: number; height: number; inside: boolean; sized: boolean }
+
+/** 系统拖动循环期间网页收不到松开事件，由原生层在循环结束时立即通知。 */
+export function onNativeWidgetResizeEnd(callback: (end: NativeResizeEnd) => void): () => void {
+  if (!isDesktop()) return () => {};
+  let stop: (() => void) | null = null;
+  let disposed = false;
+  void listen<NativeResizeEnd>('native-widget-resize-end', (event) => callback(event.payload)).then((unlisten) => {
+    if (disposed) unlisten(); else stop = unlisten;
+  }).catch(() => {});
+  return () => { disposed = true; stop?.(); };
+}
+
+/** 光标是否仍在原生窗口客户区内；离开事件坐标不可靠时用它确认。 */
+export async function nativeCursorInside(): Promise<boolean> {
+  return isDesktop() ? await invoke<boolean>('native_cursor_inside') : false;
+}
+
 export interface NativeRuntimeInfo {
   appVersion: string;
   rootProcessId: number;

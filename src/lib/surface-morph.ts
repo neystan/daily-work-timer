@@ -5,11 +5,7 @@ export interface MotionPlan { token: number; from: MotionRect; to: MotionRect; s
 export type MotionTarget = 'main' | 'timer' | 'immersive' | 'windowed';
 export interface MotionResult { mode: 'main' | 'timer'; revision: number; immersive: boolean }
 interface SurfaceSnapshot { canvas: HTMLElement; clock: MotionRect; scroll: { element: Element; x: number; y: number }[] }
-interface FrameSource {
-  now: () => number;
-  frame: (callback: () => void) => number;
-  cancel: (id: number) => void;
-}
+interface MotionClock { now: () => number }
 
 let modeHandler: ((target: 'main' | 'timer') => Promise<void>) | null = null;
 let modePending: Promise<void> | null = null;
@@ -63,57 +59,66 @@ export function clockTransform(clock: MotionRect, screenClock: MotionRect, actua
   return `translate(${(screenClock.x - actual.x) / scale - clock.x * sx}px, ${(screenClock.y - actual.y) / scale - clock.y * sy}px) scale(${sx}, ${sy})`;
 }
 
-/** 仅在有限过渡期间预约帧；逐帧等待原生回执，不堆积 IPC 或另起独立 CSS 时间线。 */
+/** 窗口过渡时长；原生窗口每秒只能落地有限次尺寸，时长与缓动共同决定每步位移。 */
+const MOTION_DURATION = 260;
+
+/** 正弦缓入缓出：峰值速度约为平均值的 1.6 倍，避免缓出曲线把最大位移集中在最慢的首段。 */
+export function easeWindowMotion(progress: number): number {
+  const p = Math.max(0, Math.min(1, progress));
+  return p === 1 ? 1 : (1 - Math.cos(Math.PI * p)) / 2;
+}
+
+/** 与原生插值相同的取整（半数远离零），用于在窗口移动之前按目标位置绘制画布。 */
+export function predictMotionRect(from: MotionRect, to: MotionRect, progress: number): MotionRect {
+  const round = (value: number) => Math.sign(value) * Math.round(Math.abs(value));
+  const rect = interpolateRect(from, to, progress);
+  return { x: round(rect.x), y: round(rect.y), width: Math.max(1, round(rect.width)), height: Math.max(1, round(rect.height)) };
+}
+
+const sameRect = (a: MotionRect, b: MotionRect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+/**
+ * 串行提交原生几何：收到回执即绘制并发出下一步，不再额外等待动画帧，也不堆积 IPC。
+ * 提供 predict 时先按这一步的目标位置绘制再移动窗口，画面与窗口尽量在同一次合成中更新；回执不同才重绘。
+ */
 export async function driveNativeMotion(step: (progress: number) => Promise<MotionRect | null>, paint: (progress: number, actual: MotionRect) => void,
-  reduced = reducedSurfaceMotion(), source: FrameSource = { now: () => performance.now(), frame: (callback) => requestAnimationFrame(callback), cancel: (id) => cancelAnimationFrame(id) },
-  current: () => boolean = () => true): Promise<void> {
-  const start = source.now();
+  reduced = reducedSurfaceMotion(), clock: MotionClock = { now: () => performance.now() },
+  current: () => boolean = () => true, predict?: (progress: number) => MotionRect): Promise<void> {
+  const start = clock.now();
   let progress = reduced ? 1 : 0;
   while (current()) {
-    const eased = 1 - (1 - progress) ** 3;
+    const eased = easeWindowMotion(progress);
+    const ahead = predict?.(eased);
+    if (ahead) paint(eased, ahead);
     const actual = await step(eased);
     if (!actual || !current()) throw new Error('窗口过渡已由新的窗口操作接管。');
-    paint(eased, actual);
+    if (!ahead || !sameRect(ahead, actual)) paint(eased, actual);
     if (progress === 1) return;
-    await new Promise<void>((resolve) => {
-      let id: number | undefined;
-      let settled = false;
-      /** 后台窗口的 RAF 可能暂停，用单次兜底释放本帧，不留下永远占用的几何队列。 */
-      function finish(): void {
-        if (settled) return;
-        settled = true;
-        clearTimeout(watchdog);
-        resolve();
-      }
-      const watchdog = setTimeout(() => { if (id !== undefined) source.cancel(id); finish(); }, 80);
-      id = source.frame(finish);
-    });
-    progress = Math.min(1, Math.max(progress, (source.now() - start) / 360));
+    progress = Math.min(1, Math.max(progress, (clock.now() - start) / MOTION_DURATION));
   }
   throw new Error('窗口过渡已取消。');
 }
 
-/** 冻结临时画布的计算样式，真实窗口缩放时不会触发其中媒体查询和容器单位的二次布局。 */
+/** 复制界面结构并固定画布尺寸；样式仍由原类名提供，视口相关高度改由变量固定，不逐项复制计算样式。 */
 function snapshotSurface(surface: HTMLElement): SurfaceSnapshot {
   const bounds = surface.getBoundingClientRect();
   const readout = surface.querySelector<HTMLElement>('.flip-clock,.clock');
   const rect = readout?.getBoundingClientRect() ?? bounds;
   const canvas = surface.cloneNode(true) as HTMLElement;
-  const originals = [surface, ...surface.querySelectorAll<Element>('*')];
-  const copies = [canvas, ...canvas.querySelectorAll<Element>('*')];
+  const originals = surface.querySelectorAll<Element>('*');
+  const copies = canvas.querySelectorAll<Element>('*');
   const scroll: SurfaceSnapshot['scroll'] = [];
+  if (surface.scrollTop || surface.scrollLeft) scroll.push({ element: canvas, x: surface.scrollLeft, y: surface.scrollTop });
   for (let i = 0; i < originals.length; i++) {
-    const copy = copies[i] as HTMLElement | SVGElement;
-    const computed = getComputedStyle(originals[i]);
-    for (const name of computed) copy.style.setProperty(name, computed.getPropertyValue(name));
-    copy.style.setProperty('transition', 'none');
-    copy.style.setProperty('animation', 'none');
-    copy.removeAttribute('id');
-    copy.removeAttribute('autofocus');
-    if (originals[i].scrollTop || originals[i].scrollLeft) scroll.push({ element: copy, x: originals[i].scrollLeft, y: originals[i].scrollTop });
+    if (originals[i].scrollTop || originals[i].scrollLeft) scroll.push({ element: copies[i], x: originals[i].scrollLeft, y: originals[i].scrollTop });
   }
-  Object.assign(canvas.style, { position: 'absolute', inset: 'auto', left: '0', top: '0', width: `${bounds.width}px`, height: `${bounds.height}px`, margin: '0', opacity: '1', visibility: 'visible', transform: 'none', transformOrigin: '0 0', pointerEvents: 'none' });
+  for (const node of [canvas, ...canvas.querySelectorAll('[id],[autofocus]')]) { node.removeAttribute('id'); node.removeAttribute('autofocus'); }
   canvas.removeAttribute('hidden');
+  delete canvas.dataset.motionMeasure;
+  Object.assign(canvas.style, { position: 'absolute', inset: 'auto', left: '0', top: '0', width: `${bounds.width}px`, height: `${bounds.height}px`, margin: '0', opacity: '1', visibility: 'visible', transform: 'none', transformOrigin: '0 0', pointerEvents: 'none', contain: 'strict', willChange: 'transform, opacity' });
+  // 画布各自成为合成层：逐帧的位移、缩放和淡入只在合成器里完成，不再重新光栅化整页副本，画面不落后于窗口几十毫秒。
+  canvas.style.setProperty('--main-surface-height', `${bounds.height}px`);
+  canvas.style.setProperty('--window-surface-height', `${bounds.height}px`);
   canvas.inert = true;
   canvas.setAttribute('aria-hidden', 'true');
   return { canvas, scroll, clock: { x: rect.left - bounds.left, y: rect.top - bounds.top, width: Math.max(1, rect.width), height: Math.max(1, rect.height) } };
@@ -135,14 +140,24 @@ export function createMorphCover(surface: HTMLElement) {
   document.body.append(layer);
   appendSnapshot(layer, from);
   let to: SurfaceSnapshot | null = null;
+  const root = document.documentElement;
+  // 根视口在过渡期间不出现滚动条：窗口缩到小窗尺寸时主界面仍按最小宽高排版，会溢出视口。
+  root.dataset.windowMorphing = '';
+  /** 画布已经接管画面，解除对真实界面的渲染冻结，让终态在遮罩下提前完成布局。 */
+  function thaw(): void { delete root.dataset.windowMorphFrozen; }
   return {
-    /** 目标在固定虚拟视口完成测量后复制，先保留透明，避免闪出终态。 */
-    target(element: HTMLElement): void { to?.canvas.remove(); to = snapshotSurface(element); to.canvas.style.opacity = '0'; appendSnapshot(layer, to); },
+    /** 目标在固定虚拟视口完成测量后复制，先保留透明；此后冻结遮罩下的真实界面，窗口缩放不再逐帧重排它们。 */
+    target(element: HTMLElement): void { to?.canvas.remove(); to = snapshotSurface(element); to.canvas.style.opacity = '0'; appendSnapshot(layer, to); root.dataset.windowMorphFrozen = ''; },
+    thaw,
     /** 数字的屏幕矩形只插值一次，两种表现形式在同一位置完成交接。 */
-    paint(plan: MotionPlan, progress: number, actual: MotionRect): void {
+    paint(plan: MotionPlan, progress: number, actual: MotionRect, floorHeight = 0): void {
       if (!to) return;
       const scale = plan.scaleFactor;
-      const first = { x: plan.from.x + from.clock.x * scale, y: plan.from.y + from.clock.y * scale, width: from.clock.width * scale, height: from.clock.height * scale };
+      // 小窗下 WebView 可高于窗口并贴住左下角，画布按 WebView 在屏幕上的真实原点换算。
+      const origin = (rect: MotionRect): MotionRect => ({ ...rect, y: rect.y + rect.height - Math.max(rect.height, floorHeight) });
+      const source = origin(plan.from);
+      actual = origin(actual);
+      const first = { x: source.x + from.clock.x * scale, y: source.y + from.clock.y * scale, width: from.clock.width * scale, height: from.clock.height * scale };
       const last = { x: plan.to.x + to.clock.x * scale, y: plan.to.y + to.clock.y * scale, width: to.clock.width * scale, height: to.clock.height * scale };
       const clock = interpolateRect(first, last, progress);
       from.canvas.style.transform = clockTransform(from.clock, clock, actual, scale);
@@ -151,7 +166,7 @@ export function createMorphCover(surface: HTMLElement) {
       to.canvas.style.opacity = `${Math.max(0, Math.min(1, (progress - .28) / .48))}`;
     },
     /** 清除临时副本和交互遮罩，真实组件继续使用原来的业务状态。 */
-    dispose(): void { layer.remove(); to = null; },
+    dispose(): void { thaw(); layer.remove(); to = null; delete root.dataset.windowMorphing; },
   };
 }
 

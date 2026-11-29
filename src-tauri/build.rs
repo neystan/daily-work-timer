@@ -11,6 +11,8 @@ fn main() {
             "native_set_pinned",
             "native_set_immersive",
             "native_set_widget_layout",
+            "native_set_webview_floor",
+            "native_cursor_inside",
             "native_runtime_info",
             "native_probe_report",
             "backend_snapshot",

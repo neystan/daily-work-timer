@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clockTransform, driveNativeMotion, interpolateRect, registerModeMorph, requestModeMorph, scheduleWindowMotion } from '../src/lib/surface-morph.ts';
+import { clockTransform, driveNativeMotion, easeWindowMotion, interpolateRect, predictMotionRect, registerModeMorph, requestModeMorph, scheduleWindowMotion } from '../src/lib/surface-morph.ts';
 
 test('窗口轨迹保留负屏幕坐标，计时画面按照实际回执保持同一屏幕位置', () => {
   const from = { x: -1800, y: 70, width: 1100, height: 800 };
@@ -17,23 +17,33 @@ test('窗口轨迹保留负屏幕坐标，计时画面按照实际回执保持�
   assert.equal(clock.width * values[2] * 1.25, screen.width);
 });
 
-test('单一时间线等待原生回执再绘制，结束后没有常驻帧', async () => {
-  let now = 0, inFlight = 0, frames = 0;
+test('串行等待原生回执再绘制，收到回执即提交下一步而不预约动画帧', async () => {
+  let now = 0, inFlight = 0;
   const applied: number[] = [], painted: number[] = [];
   await driveNativeMotion(async (progress) => {
     assert.equal(inFlight++, 0);
     await Promise.resolve();
-    inFlight--; applied.push(progress);
+    inFlight--; applied.push(progress); now += 65;
     return { x: 0, y: 0, width: 100, height: 50 };
-  }, (progress) => { assert.equal(inFlight, 0); painted.push(progress); }, false, {
-    now: () => now,
-    frame: (callback) => { frames++; now += 90; callback(); return frames; }, cancel: () => {},
-  });
+  }, (progress) => { assert.equal(inFlight, 0); painted.push(progress); }, false, { now: () => now });
   assert.deepEqual(painted, applied);
   assert.equal(applied[0], 0);
   assert.equal(applied.at(-1), 1);
-  assert.equal(frames, 4);
+  assert.equal(applied.length, 5);
   assert.ok(applied.every((value, i) => i === 0 || value >= applied[i - 1]));
+});
+
+test('窗口缓动两端精确落点，峰值速度低于原缓出曲线的三倍平均速度', () => {
+  assert.equal(easeWindowMotion(0), 0);
+  assert.equal(easeWindowMotion(1), 1);
+  let peak = 0, previous = 0;
+  for (let i = 1; i <= 20; i++) {
+    const value = easeWindowMotion(i / 20);
+    assert.ok(value >= previous);
+    peak = Math.max(peak, (value - previous) * 20);
+    previous = value;
+  }
+  assert.ok(peak < 1.6, `单步峰值速度 ${peak}`);
 });
 
 test('过期原生令牌立即停止，减少动态效果只提交终点', async () => {
@@ -73,13 +83,31 @@ test('沉浸与大小窗共享几何队列，失败释放后按最后窗口状�
   assert.deepEqual(calls, ['immersive', 'timer']);
 });
 
-test('后台帧停止也会有界完成，不把原生窗口留在过渡尺寸', async () => {
-  let now = 0, cancelled = 0;
+test('时间越过整段过渡时直接落到终点，不把原生窗口留在过渡尺寸', async () => {
+  let now = 0;
   const calls: number[] = [];
   await driveNativeMotion(async (progress) => {
     calls.push(progress); now = 400;
     return { x: 0, y: 0, width: 100, height: 50 };
-  }, () => {}, false, { now: () => now, frame: () => 7, cancel: (id) => { assert.equal(id, 7); cancelled++; } });
+  }, () => {}, false, { now: () => now });
   assert.deepEqual(calls, [0, 1]);
-  assert.equal(cancelled, 1);
+});
+
+test('预测矩形与原生插值取整一致：半数远离零，宽高至少 1', () => {
+  const from = { x: -3, y: 0, width: 1, height: 1 };
+  const to = { x: -2, y: 1, width: 0, height: 0 };
+  assert.deepEqual(predictMotionRect(from, to, 0.5), { x: -3, y: 1, width: 1, height: 1 });
+  assert.deepEqual(predictMotionRect({ x: 370, y: 106, width: 1180, height: 850 }, { x: 0, y: 0, width: 1920, height: 1080 }, 1), { x: 0, y: 0, width: 1920, height: 1080 });
+});
+
+test('提供预测时先按目标位置绘制再移动窗口，回执一致不重绘，不一致才按回执重绘', async () => {
+  let now = 0;
+  const order: string[] = [];
+  await driveNativeMotion(async (progress) => {
+    order.push(`step ${progress.toFixed(2)}`); now += 130;
+    // 第二步模拟系统把窗口限制在别的位置。
+    return progress === 0 ? { x: 0, y: 0, width: 100, height: 50 } : { x: 1, y: 0, width: 100, height: 50 };
+  }, (progress, rect) => { order.push(`paint ${progress.toFixed(2)} ${rect.x}`); }, false, { now: () => now }, () => true, () => ({ x: 0, y: 0, width: 100, height: 50 }));
+  assert.deepEqual(order.slice(0, 3), ['paint 0.00 0', 'step 0.00', 'paint 0.50 0']);
+  assert.deepEqual(order.slice(3), ['step 0.50', 'paint 0.50 1', 'paint 1.00 0', 'step 1.00', 'paint 1.00 1']);
 });

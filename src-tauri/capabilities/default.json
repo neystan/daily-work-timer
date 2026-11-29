@@ -13,6 +13,8 @@
     "allow-native-set-pinned",
     "allow-native-set-immersive",
     "allow-native-set-widget-layout",
+    "allow-native-set-webview-floor",
+    "allow-native-cursor-inside",
     "allow-native-runtime-info",
     "allow-native-probe-report",
     "allow-backend-snapshot",

@@ -261,10 +261,28 @@ pub(super) fn apply_rect(
     rect: MotionRect,
     token: Option<u64>,
 ) -> Result<Option<MotionRect>, String> {
+    apply_rect_after(app, window, rect, token, None)
+}
+
+/** 窗口样式切换，在落定客户区之前于同一主线程任务内执行。 */
+type Restyle = Box<dyn FnOnce(&WebviewWindow) -> Result<(), String> + Send>;
+
+/**
+ * 先切换标题栏或全屏状态，再立即落定客户区；两步之间不让出主线程，
+ * 系统来不及合成"标题栏已变、尺寸未校正"的中间画面。
+ */
+fn apply_rect_after(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    rect: MotionRect,
+    token: Option<u64>,
+    restyle: Option<Restyle>,
+) -> Result<Option<MotionRect>, String> {
     #[cfg(windows)]
     {
         let hwnd = native(window.hwnd())?.0 as usize;
         let app = app.clone();
+        let target = window.clone();
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         native(window.run_on_main_thread(move || {
             let state = app.state::<ShellState>();
@@ -278,7 +296,15 @@ pub(super) fn apply_rect(
                 }
             };
             let result = if valid && !state.exiting.load(Ordering::SeqCst) {
-                win32::apply(hwnd, rect).map(Some)
+                // 小窗悬停只移动窗口边界，网页容器在 WM_WINDOWPOSCHANGED 里补偿回原位；
+                // 先等系统完成本帧合成，移动和补偿都落在下一帧之前，合成器看不到两者之间的状态。
+                if token.is_none() {
+                    win32::flush();
+                }
+                // 主线程上的窗口设置会直接执行，返回时样式已经生效，可立即按新边距计算外框。
+                restyle
+                    .map_or(Ok(()), |restyle| restyle(&target))
+                    .and_then(|()| win32::apply(hwnd, rect).map(Some))
             } else {
                 Ok(None)
             };
@@ -293,6 +319,9 @@ pub(super) fn apply_rect(
         let state = app.state::<ShellState>();
         if token.is_some_and(|token| state.active_motion_token.load(Ordering::SeqCst) != token) {
             return Ok(None);
+        }
+        if let Some(restyle) = restyle {
+            restyle(window)?;
         }
         native(window.set_size(PhysicalSize::new(rect.width, rect.height)))?;
         native(window.set_position(PhysicalPosition::new(rect.x, rect.y)))?;
@@ -522,12 +551,22 @@ pub(super) async fn native_begin_motion(
         #[cfg(windows)]
         win32::transitions(&window, true)?;
         native(window.set_min_size(None::<LogicalSize<f64>>))?;
-        native(window.set_fullscreen(false))?;
         native(window.unminimize())?;
-        native(window.unmaximize())?;
-        native(window.set_decorations(false))?;
-        let _ = native(window.inner_size())?;
-        apply_rect(&app, &window, from, Some(token))?;
+        // 退出全屏、取消最大化、去掉标题栏与回到来源客户区在同一主线程任务内完成；
+        // 期间网页钉在原屏幕位置，系统样式切换的中间客户区不带着画面跳动。
+        #[cfg(windows)]
+        let _pinned = PinnedWebview::new(&window);
+        apply_rect_after(
+            &app,
+            &window,
+            from,
+            Some(token),
+            Some(Box::new(|window: &WebviewWindow| {
+                native(window.set_fullscreen(false))?;
+                native(window.unmaximize())?;
+                native(window.set_decorations(false))
+            })),
+        )?;
         Ok::<(), String>(())
     })();
     if let Err(error) = preparation {
@@ -600,6 +639,25 @@ pub(super) async fn native_step_motion(
     )
 }
 
+/** 作用域内把 WebView 钉在当前屏幕位置，离开作用域（含出错返回）时解除。 */
+#[cfg(windows)]
+struct PinnedWebview<'a>(&'a WebviewWindow);
+
+#[cfg(windows)]
+impl<'a> PinnedWebview<'a> {
+    fn new(window: &'a WebviewWindow) -> Self {
+        crate::webview_anchor::pin();
+        Self(window)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PinnedWebview<'_> {
+    fn drop(&mut self) {
+        let _ = crate::webview_anchor::unpin(self.0);
+    }
+}
+
 /** 将稳定目标交回原生窗口管理；只在末帧恢复装饰、最大化和系统全屏。 */
 fn finish_locked(
     app: &AppHandle,
@@ -631,8 +689,20 @@ fn finish_locked(
     let rect = if cancel { motion.from } else { motion.to };
     let finalize = (|| {
         apply_rect(app, window, rect, Some(token))?;
-        // 全屏终点保持无标题栏，避免提交系统全屏之前短暂亮出装饰区。
-        native(window.set_decorations(target == WindowMode::Main && !immersive))?;
+        // 终点矩形已落定：此后恢复标题栏、提交全屏或最大化的中间客户区都不应移动网页。
+        #[cfg(windows)]
+        let _pinned = PinnedWebview::new(window);
+        // 全屏终点保持无标题栏，避免提交系统全屏之前短暂亮出装饰区；恢复标题栏与校正客户区同任务完成。
+        let decorated = target == WindowMode::Main && !immersive;
+        apply_rect_after(
+            app,
+            window,
+            rect,
+            Some(token),
+            Some(Box::new(move |window: &WebviewWindow| {
+                native(window.set_decorations(decorated))
+            })),
+        )?;
         native(window.set_resizable(true))?;
         native(window.set_always_on_top(target == WindowMode::Timer && pinned))?;
         native(window.set_skip_taskbar(false))?;
@@ -641,8 +711,6 @@ fn finish_locked(
         } else {
             "时迹"
         }))?;
-        let _ = native(window.inner_size())?;
-        apply_rect(app, window, rect, Some(token))?;
         if target == WindowMode::Main {
             native(window.set_min_size(Some(LogicalSize::new(760.0, 640.0))))?;
             if immersive {
@@ -792,6 +860,7 @@ mod win32 {
     }
     #[link(name = "dwmapi")]
     unsafe extern "system" {
+        fn DwmFlush() -> i32;
         fn DwmSetWindowAttribute(
             hwnd: *mut c_void,
             attribute: u32,
@@ -823,6 +892,13 @@ mod win32 {
             width: (client.right - client.left).max(1) as u32,
             height: (client.bottom - client.top).max(1) as u32,
         })
+    }
+
+    /** 阻塞到系统完成下一次合成；之后约一帧内的窗口改动会一起显示。 */
+    pub(super) fn flush() {
+        unsafe {
+            DwmFlush();
+        }
     }
 
     /** 按当前非客户区边距换算，一次移动和缩放避免中间帧数字跳位。 */

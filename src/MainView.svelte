@@ -16,7 +16,13 @@
   import { businessError } from './lib/native-business';
   import { createSurfaceClock, SURFACE_ELAPSED } from './lib/display-clock';
   import { openTimerWindow, setNativePinned, beginNativeMotion, stepNativeMotion, finishNativeMotion } from './lib/native';
-  import { createMorphCover, driveNativeMotion, virtualViewport, scheduleWindowMotion, waitForSurfaceLayout } from './lib/surface-morph';
+  import { createMorphCover, driveNativeMotion, predictMotionRect, virtualViewport, scheduleWindowMotion, waitForSurfaceLayout } from './lib/surface-morph';
+  import { holdWebviewSize } from './lib/widget-window';
+
+  /** 等待若干帧，让 WebView 尺寸变化先传到页面视口。 */
+  function nextFrames(count: number): Promise<void> {
+    return new Promise((resolve) => { const step = () => (--count <= 0 ? resolve() : requestAnimationFrame(step)); requestAnimationFrame(step); });
+  }
   import { calendarDay } from './lib/calendar-clock';
   import { appearance } from './lib/appearance';
   import type { AppearanceTheme } from './lib/appearance';
@@ -228,6 +234,7 @@
     const cover = createMorphCover(mainSurface);
     let restoreViewport: (() => void) | undefined;
     let token: number | undefined;
+    let held = false;
     try {
       const plan = await beginNativeMotion(enabled ? 'immersive' : 'windowed');
       token = plan.token;
@@ -239,18 +246,32 @@
       await tick();
       await waitForSurfaceLayout();
       cover.target(mainSurface);
-      await driveNativeMotion((progress) => stepNativeMotion(plan.token, progress), (progress, actual) => cover.paint(plan, progress, actual), undefined, undefined, () => alive && visible);
+      // 画布接管且真实界面冻结后，WebView 固定为两端较大的尺寸并贴住左上角：逐帧只移动窗口，不再重排网页。
+      held = true;
+      await holdWebviewSize({ width: Math.max(plan.from.width, plan.to.width) / plan.scaleFactor, height: Math.max(plan.from.height, plan.to.height) / plan.scaleFactor });
+      // 先按这一步的目标位置绘制再移动窗口：画面与窗口原点在同一次合成中更新，时钟不随旧原点回跳。
+      await driveNativeMotion((progress) => stepNativeMotion(plan.token, progress), (progress, actual) => cover.paint(plan, progress, actual), undefined, undefined, () => alive && visible, (progress) => predictMotionRect(plan.from, plan.to, progress));
+      cover.thaw();
       const result = await finishNativeMotion(plan.token);
       if (!result) throw new Error('沉浸模式已由其他窗口操作接管。');
       token = undefined;
+      // 窗口已到终点，WebView 收回客户区尺寸（左上角不动，画面不位移），等视口更新后再撤画布。
+      if (held) {
+        held = false;
+        await holdWebviewSize(null);
+        await nextFrames(2);
+      }
       immersive = result.immersive;
     } catch (error) {
+      if (held) { held = false; await holdWebviewSize(null).catch(() => {}); }
       if (token !== undefined) await finishNativeMotion(token, true).catch(() => null);
       immersive = previous;
       notify(businessError(error, '沉浸模式未能切换，请重试。'), true);
     } finally {
       restoreViewport?.();
       await tick();
+      // 真实界面回到正常视口后的头一两帧可能带临时滚动条或尚未落定的布局；画布多盖两帧再撤。
+      await nextFrames(2);
       cover.dispose();
       immersiveToggle?.focus({ preventScroll: true });
     }

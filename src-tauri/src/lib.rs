@@ -26,6 +26,8 @@ mod business_probe;
 #[cfg(windows)]
 mod power_events;
 mod probe;
+#[cfg(windows)]
+mod webview_anchor;
 mod window_motion;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -576,6 +578,52 @@ async fn native_set_widget_layout(
     )
 }
 
+// 小窗展开尺寸作为 WebView 下限；收起和悬停伸缩只裁切窗口，不再移动或重排网页。
+#[tauri::command]
+fn native_set_webview_floor(app: AppHandle, width: f64, height: f64, top: Option<bool>) -> Result<(), String> {
+    if !width.is_finite() || !height.is_finite() || !(0.0..=16384.0).contains(&width) || !(0.0..=16384.0).contains(&height) {
+        return Err("小窗尺寸无效。".into());
+    }
+    #[cfg(windows)]
+    {
+        let window = app
+            .get_webview_window(MAIN_WINDOW)
+            .ok_or_else(|| "小窗暂时无法调整。".to_string())?;
+        let scale = window.scale_factor().map_err(|error| error.to_string())?;
+        let top = top.unwrap_or(false);
+        // 小窗下限与展开态的系统最小尺寸一致，展开到底时 WebView 恰好等于客户区。
+        let (width, height) = if width <= 0.0 || height <= 0.0 { (0.0, 0.0) } else if top { (width, height) } else { (width.max(180.0), height.max(72.0)) };
+        webview_anchor::set_floor(&window, (width * scale).round() as u32, (height * scale).round() as u32, top)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, width, height, top);
+        Ok(())
+    }
+}
+
+// 网页离开事件的坐标仍在卡片内时（窗口伸缩或光标经过其他子窗口），按真实光标位置确认是否离开。
+#[tauri::command]
+fn native_cursor_inside(app: AppHandle) -> Result<bool, String> {
+    let window = app
+        .get_webview_window(MAIN_WINDOW)
+        .ok_or_else(|| "窗口暂时不可用。".to_string())?;
+    #[cfg(windows)]
+    {
+        webview_anchor::cursor_inside(&window)
+    }
+    #[cfg(not(windows))]
+    {
+        let cursor = window.cursor_position().map_err(|error| error.to_string())?;
+        let origin = window.inner_position().map_err(|error| error.to_string())?;
+        let size = window.inner_size().map_err(|error| error.to_string())?;
+        Ok(cursor.x >= f64::from(origin.x)
+            && cursor.y >= f64::from(origin.y)
+            && cursor.x < f64::from(origin.x) + f64::from(size.width)
+            && cursor.y < f64::from(origin.y) + f64::from(size.height))
+    }
+}
+
 #[cfg(test)]
 mod window_handoff_tests;
 #[tauri::command]
@@ -712,6 +760,10 @@ fn run_with_options(output: Option<(PathBuf, u64, bool)>, business_output: Optio
                 #[cfg(windows)]
                 power_events::install(&window, app.handle()).map_err(std::io::Error::other)?;
             }
+            #[cfg(windows)]
+            if let Err(error) = webview_anchor::install(&window) {
+                eprintln!("WebView anchor unavailable: {error}");
+            }
             let state = app.state::<ShellState>();
             if app.state::<probe::ProbeState>().active() {
                 state.focused.store(false, Ordering::SeqCst);
@@ -748,6 +800,8 @@ fn run_with_options(output: Option<(PathBuf, u64, bool)>, business_output: Optio
             native_set_pinned,
             native_set_immersive,
             native_set_widget_layout,
+            native_set_webview_floor,
+            native_cursor_inside,
             window_motion::native_begin_motion,
             window_motion::native_step_motion,
             window_motion::native_finish_motion,

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-native-cursor-inside"
+description = "Enables the native_cursor_inside command without any pre-configured scope."
+commands.allow = ["native_cursor_inside"]
+
+[[permission]]
+identifier = "deny-native-cursor-inside"
+description = "Denies the native_cursor_inside command without any pre-configured scope."
+commands.deny = ["native_cursor_inside"]

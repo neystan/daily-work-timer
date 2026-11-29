@@ -2,6 +2,11 @@
 
 /* 固定虚拟视口只用于短暂窗口交接，测量终态不播放组件自身的第二套过渡。 */
 [data-motion-measure], [data-motion-measure] * { transition: none !important; animation: none !important; }
+/* 过渡画布是静态结构副本，不播放副本里的组件动画；画布接管期间真实界面暂停渲染，窗口缩放不再逐帧重排。 */
+[data-window-morph] *, [data-window-morph] *::before, [data-window-morph] *::after { transition: none !important; animation: none !important; }
+html[data-window-morph-frozen] #app { content-visibility: hidden; }
+/* 窗口过渡期间视口会小于主界面的最小宽高，小窗本身也从不需要滚动：根视口不显示滚动条。 */
+html[data-window-morphing], html.timer-surface { overflow: hidden; }
 
 /* 鼠标聚焦不显示外圈；键盘导航仍沿用各控件的可见焦点提示。 */
 :root[data-focus-input='pointer'] :focus {

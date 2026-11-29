@@ -54,22 +54,64 @@
   export function focusPrimary(): void {
     primaryButton?.focus({ preventScroll: true });
   }
+
+  let face: HTMLDivElement;
+  let faceContent: HTMLDivElement;
+  let heading: HTMLDivElement;
+  let note: HTMLParagraphElement | undefined = $state();
+  let headingLimit = $state<number | null>(null);
+  let noteLimit = $state<number | null>(null);
+
+  /**
+   * 某一行在圆内可用的宽度（布局像素）：取文字上下沿中离圆心较远的一侧求弦长，并与圆环内沿留出间距。
+   * 表盘可能正在做布局过渡的整体缩放，几何量都在屏幕空间计算后再按缩放比例换回布局像素。
+   */
+  function chordWidth(row: HTMLElement | undefined, text: HTMLElement | undefined, faceRect: DOMRect, layoutScale: number): number | null {
+    if (!row || !text) return null;
+    const rect = row.getBoundingClientRect();
+    const radius = faceRect.width / 2;
+    const inner = radius * ((immersive ? 49.4 : 48.5) - .35) / 50;
+    const safe = inner - Math.max(12 * layoutScale, radius * .05);
+    const glyph = parseFloat(getComputedStyle(text).fontSize) * layoutScale * .56;
+    const reach = Math.abs((rect.top + rect.bottom) / 2 - (faceRect.top + radius)) + glyph;
+    return reach >= safe ? 0 : Math.floor(2 * Math.sqrt(safe * safe - reach * reach) / layoutScale);
+  }
+
+  /** 标题行和备注按所在高度的弦长限宽，状态点与文字都留在圆环之内，超出部分仍以省略号收尾。 */
+  function fitInsideRing(): void {
+    if (!face?.offsetWidth) return;
+    const faceRect = face.getBoundingClientRect();
+    if (!faceRect.width) return;
+    const layoutScale = faceRect.width / face.offsetWidth;
+    headingLimit = chordWidth(heading, heading?.querySelector<HTMLElement>('.focus-timer-title') ?? undefined, faceRect, layoutScale);
+    noteLimit = chordWidth(note, note, faceRect, layoutScale);
+  }
+
+  $effect(() => {
+    immersive; note;
+    fitInsideRing();
+    // 表盘尺寸或任一行高度变化都会改变标题所在的高度；限宽只改宽度，不会再次触发。
+    const observer = new ResizeObserver(fitInsideRing);
+    observer.observe(face);
+    for (const child of faceContent.children) observer.observe(child);
+    return () => observer.disconnect();
+  });
 </script>
 
 <section class="focus-timer" class:is-overtime={remaining < 0} class:is-immersive={immersive} aria-label="当前任务计时">
-  <div class="focus-timer-face">
+  <div class="focus-timer-face" bind:this={face}>
   <svg class="focus-timer-ring" viewBox="0 0 100 100" aria-hidden="true">
     <circle class="focus-timer-ring-track" cx="50" cy="50" r={immersive ? 49.4 : 48.5} />
     <circle class="focus-timer-ring-value" cx="50" cy="50" r={immersive ? 49.4 : 48.5} pathLength="100" stroke-dasharray={`${progress} 100`} opacity={progress === 0 ? 0 : 1} />
   </svg>
-  <div class="focus-timer-face-content">
+  <div class="focus-timer-face-content" bind:this={faceContent}>
   <div class="focus-timer-context">
-    <div class="focus-timer-heading">
+    <div class="focus-timer-heading" bind:this={heading} style:max-width={headingLimit === null ? undefined : `${headingLimit}px`}>
       <span class="focus-timer-status" class:is-running={runningHere} class:is-overtime={runningHere && remaining < 0}
         role="img" aria-label={runningHere ? remaining < 0 ? '正在超时计时' : '正在计时' : availability || pausedStatus}></span>
       <h2 class="focus-timer-title" title={task.title}>{task.title}</h2>
     </div>
-    {#if task.note}<p class="focus-timer-note" title={task.note}>{task.note}</p>{/if}
+    {#if task.note}<p class="focus-timer-note" bind:this={note} title={task.note} style:max-width={noteLimit === null ? undefined : `${noteLimit}px`}>{task.note}</p>{/if}
   </div>
 
   <div class="focus-timer-clock-stage">
@@ -120,7 +162,7 @@
   .focus-timer-ring-value { stroke: var(--sage); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; }
   .focus-timer-face-content { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(12px, 3cqmin, 26px); }
   .focus-timer-context { width: 80%; min-width: 0; text-align: center; transform: translateY(clamp(-18px, -2.5cqmin, -8px)); }
-  .focus-timer-heading { display: flex; align-items: center; justify-content: center; gap: 14px; min-width: 0; }
+  .focus-timer-heading { display: flex; align-items: center; justify-content: center; gap: 14px; min-width: 0; margin-inline: auto; }
   .focus-timer-title {
     display: block;
     min-width: 0;
@@ -132,7 +174,7 @@
     letter-spacing: -.02em;
   }
   .focus-timer-note {
-    margin-top: 6px;
+    margin: 6px auto 0;
     color: var(--ink-secondary);
     overflow: hidden;
     text-overflow: ellipsis;
