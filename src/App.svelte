@@ -16,6 +16,7 @@
 
   const stopAppearance = initializeAppearance();
   onDestroy(stopAppearance);
+  const desktopViewport = isTauri();
 
   const initialMode: NativeWindowMode = isResourceProbe(window.__DAILY_TIMER_RESOURCE_PROBE__, isTauri())
     && window.__DAILY_TIMER_MINIMAL_PROBE__ === true ? 'timer' : 'main';
@@ -42,6 +43,8 @@
   });
 
   onMount(() => {
+    // 桌面根视口始终裁切溢出，避免原生客户区和WebView尺寸先后更新时短暂露出滚动条。
+    if (desktopViewport) document.documentElement.classList.add('desktop-surface');
     let active = true;
     let revision = 0;
     let latestNativeRevision = -1;
@@ -208,6 +211,7 @@
       suspendedDialogs.clear();
       cancelWindowSurfaceMotion(mainSurface);
       document.documentElement.classList.remove('timer-surface');
+      if (desktopViewport) document.documentElement.classList.remove('desktop-surface');
     };
   });
 </script>

@@ -181,8 +181,7 @@
           </div>
           <div class="field-group">
             <label class="field-label" for="task-until">结束时间 <span class="optional">可选</span></label>
-            <input class="field" id="task-until" type="datetime-local" bind:value={validUntil} aria-invalid={!!errors.validUntil} aria-describedby={errors.validUntil ? 'task-until-error' : 'task-until-hint'} />
-            <p class="field-hint" id="task-until-hint">留空则长期有效。</p>
+            <input class="field" id="task-until" type="datetime-local" bind:value={validUntil} aria-invalid={!!errors.validUntil} aria-describedby={errors.validUntil ? 'task-until-error' : undefined} />
             {#if errors.validUntil}<p class="field-error" id="task-until-error">{errors.validUntil}</p>{/if}
           </div>
         </div>

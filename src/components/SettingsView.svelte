@@ -39,8 +39,8 @@
     <h2 id="preferences-title">计时偏好</h2>
     <div class="setting-row">
       <span class="setting-icon"><Volume2 size={20} strokeWidth={1.5} /></span>
-      <div class="setting-copy"><h3 id="sound-label">声音提醒</h3><p id="sound-description">达到目标时播放三遍提示音。</p></div>
-      <button class="switch" type="button" role="switch" disabled={pending} aria-checked={soundEnabled} aria-labelledby="sound-label" aria-describedby="sound-description" onclick={() => onsoundchange(!soundEnabled)}><span class="switch-track"><span class="switch-thumb"></span></span><span class="switch-state" aria-hidden="true">{soundEnabled ? '已开启' : '已关闭'}</span></button>
+      <div class="setting-copy"><h3 id="sound-label">声音提醒</h3></div>
+      <button class="switch" type="button" role="switch" disabled={pending} aria-checked={soundEnabled} aria-labelledby="sound-label" onclick={() => onsoundchange(!soundEnabled)}><span class="switch-track"><span class="switch-thumb"></span></span><span class="switch-state" aria-hidden="true">{soundEnabled ? '已开启' : '已关闭'}</span></button>
     </div>
     <div class="setting-row time-zone-row">
       <span class="setting-icon"><Globe2 size={20} strokeWidth={1.5} /></span>
@@ -70,7 +70,7 @@
   .setting-copy { flex: 1; min-width: 0; }
   .setting-copy h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
   .setting-copy p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ink-muted); text-wrap: pretty; }
-  .time-zone-row .setting-copy h3 { margin-bottom: 0; }
+  .setting-copy h3:last-child { margin-bottom: 0; }
   .time-zone-select { width: min(52%, 420px); min-width: 0; min-height: 44px; text-overflow: ellipsis; }
   .switch { display: flex; flex-direction: row-reverse; align-items: center; justify-content: center; gap: 12px; min-width: 44px; min-height: 44px; flex-shrink: 0; padding: 0; border: 0; border-radius: var(--radius-control); color: var(--ink-muted); background: transparent; font: inherit; cursor: pointer; }
   .switch-track { display: inline-flex; align-items: center; width: 40px; height: 24px; padding: 4px; border-radius: 20px; background: var(--rule); }
